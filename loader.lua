@@ -837,7 +837,7 @@ do
         task.spawn(function()
             local pIdx = 1
             while Config.Active and myGen == Runtime.Gen and UI.Main and UI.Main.Parent do
-                if UI.Main.Visible and not Config.Minimized and not Config.FPSBoost and not Config.Disable3DRender then
+                if UI.Main.Visible and not Config.Minimized and not Config.FPSBoost and not Config.Disable3DRender and not Config.ScriptZeroLag then
                     local petal = petalPool[pIdx]
                     pIdx = (pIdx % #petalPool) + 1
                     local side = math.random(1, 4)
@@ -866,7 +866,7 @@ do
             while Config.Active and myGen == Runtime.Gen and UI.Main and UI.Main.Parent do
                 local vis = UI.Main.Visible
                 local mainVis = vis and not Config.Minimized
-                local waitDt = mainVis and 0.055 or (vis and 0.09 or 0.14)
+                local waitDt = Config.ScriptZeroLag and (mainVis and 0.10 or 0.30) or (mainVis and 0.055 or (vis and 0.09 or 0.14))
                 t += waitDt
                 local baseRot = (t * 165) % 360
                 if vis then
@@ -2182,13 +2182,99 @@ end
 ----------------------------------------------------------------
 -- Sneeky War Tycoon Silent Aim, Closest-Player FOV, Wallcheck, Wallbang & ESP
 ----------------------------------------------------------------
+local PlayerCache = {}
+
+local function refreshPlayerCacheEntry(plr)
+    if not plr or not plr.Parent then
+        PlayerCache[plr] = nil
+        return nil
+    end
+    local char = plr.Character
+    local entry = PlayerCache[plr]
+    if not entry then
+        entry = {}
+        PlayerCache[plr] = entry
+    end
+    entry.char = char
+    if char and char.Parent then
+        entry.hum = char:FindFirstChildOfClass("Humanoid")
+        entry.head = char:FindFirstChild("Head")
+        entry.root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+        entry.ff = char:FindFirstChildOfClass("ForceField")
+        entry.targetPart = entry.head or char.PrimaryPart or entry.root
+    else
+        entry.hum = nil
+        entry.head = nil
+        entry.root = nil
+        entry.ff = nil
+        entry.targetPart = nil
+    end
+    return entry
+end
+
+local function hookPlayerCache(plr)
+    refreshPlayerCacheEntry(plr)
+    Core.trackCombat(plr.CharacterAdded:Connect(function(newChar)
+        refreshPlayerCacheEntry(plr)
+        if not newChar then return end
+        local childAddConn, childRemConn
+        childAddConn = Core.trackCombat(newChar.ChildAdded:Connect(function(child)
+            if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
+                refreshPlayerCacheEntry(plr)
+            end
+        end))
+        childRemConn = Core.trackCombat(newChar.ChildRemoved:Connect(function(child)
+            if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
+                refreshPlayerCacheEntry(plr)
+            end
+        end))
+        Core.trackCombat(newChar.AncestryChanged:Connect(function(_, parent)
+            if not parent then
+                if childAddConn then pcall(function() childAddConn:Disconnect() end) end
+                if childRemConn then pcall(function() childRemConn:Disconnect() end) end
+            end
+        end))
+    end))
+    Core.trackCombat(plr.CharacterRemoving:Connect(function()
+        local entry = PlayerCache[plr]
+        if entry then
+            entry.char = nil
+            entry.hum = nil
+            entry.head = nil
+            entry.root = nil
+            entry.ff = nil
+            entry.targetPart = nil
+        end
+    end))
+end
+
+for _, existingPlr in ipairs(Players:GetPlayers()) do
+    hookPlayerCache(existingPlr)
+end
+Core.trackCombat(Players.PlayerAdded:Connect(hookPlayerCache))
+Core.trackCombat(Players.PlayerRemoving:Connect(function(leavingPlr)
+    PlayerCache[leavingPlr] = nil
+end))
+
+do
+    local cacheGen = Runtime.Gen
+    task.spawn(function()
+        while cacheGen == Runtime.Gen and Config.Active do
+            for _, plr in ipairs(Players:GetPlayers()) do
+                refreshPlayerCacheEntry(plr)
+            end
+            task.wait(0.25)
+        end
+    end)
+end
+
 local rp = RaycastParams.new()
 rp.FilterType = Enum.RaycastFilterType.Exclude
 rp.IgnoreWater = true
 
 local cachedFilterList = {}
 local lastFilterRefresh = -100
-local cachedTargetPart, cachedTargetT, cachedTargetOrigin = nil, -100, nil
+local cachedTargetPart, cachedTargetPlayer, cachedTargetT, cachedTargetOrigin = nil, nil, -100, nil
 
 local function refreshRayFilter(char)
     local now = M.clock()
@@ -2255,7 +2341,7 @@ local function getAimScreenCenter(cam)
     return UIS:GetMouseLocation()
 end
 
-local function getTarget(origin)
+local function getTarget(origin, forceFresh)
     if not Config.Active or not Env.sneeky_silent_aim then
         return nil
     end
@@ -2268,33 +2354,39 @@ local function getTarget(origin)
     origin = origin or camPos
 
     local now = M.clock()
-    if cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 0.5 and (now - cachedTargetT) < 0.008 then
-        if cachedTargetPart and cachedTargetPart.Parent then
+    if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 1.5 and (now - cachedTargetT) < 0.025 then
+        if not cachedTargetPart then
+            return nil
+        end
+        local ce = cachedTargetPlayer and PlayerCache[cachedTargetPlayer]
+        if cachedTargetPart.Parent and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
             return cachedTargetPart
         end
     end
 
     local refPos = getAimScreenCenter(cam)
     local fovRadius = tonumber(Env.sneeky_fov_size) or 140
-    local myChar = Player.Character
-    local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart)
+    local myEntry = PlayerCache[Player]
+    local myRoot = myEntry and (myEntry.root or myEntry.head)
     local playerRefPos = (myRoot and myRoot.Position) or origin
+    local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
 
     local cPart = nil
+    local cPlr = nil
     local bestWorldDist = math.huge
     local bestScreenDist = fovRadius
 
-    for _, player in next, Players:GetPlayers() do
-        if player == Player then continue end
+    for plr, entry in pairs(PlayerCache) do
+        if plr == Player then continue end
 
-        local char = player.Character
-        if not char or char:FindFirstChildOfClass("ForceField") then continue end
+        local char = entry.char
+        if not char or not char.Parent or entry.ff then continue end
 
-        local hum = char:FindFirstChildOfClass("Humanoid")
+        local hum = entry.hum
         if hum and hum.Health <= 0 then continue end
 
-        local tPart = char:FindFirstChild("Head") or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
-        if not tPart then continue end
+        local tPart = entry.targetPart
+        if not tPart or not tPart.Parent then continue end
 
         local pos, onScreen = cam:WorldToViewportPoint(tPart.Position)
         if not onScreen or pos.Z <= 0 then continue end
@@ -2305,11 +2397,11 @@ local function getTarget(origin)
         local worldDist = (tPart.Position - playerRefPos).Magnitude
         if worldDist > (bestWorldDist + 6) then continue end
 
-        if Env.sneeky_wallcheck and not Env.sneeky_wallbang then
+        if doWallcheck then
             local v, nTPart = isVisible(tPart, origin)
             if not v then
-                local fallbackPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
-                if fallbackPart and fallbackPart ~= tPart then
+                local fallbackPart = entry.root
+                if fallbackPart and fallbackPart ~= tPart and fallbackPart.Parent then
                     v, nTPart = isVisible(fallbackPart, origin)
                 end
                 if not v then continue end
@@ -2321,12 +2413,14 @@ local function getTarget(origin)
 
         if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDist < bestScreenDist) then
             cPart = tPart
+            cPlr = plr
             bestWorldDist = worldDist
             bestScreenDist = screenDist
         end
     end
 
     cachedTargetPart = cPart
+    cachedTargetPlayer = cPlr
     cachedTargetOrigin = origin
     cachedTargetT = now
     return cPart
@@ -2357,7 +2451,7 @@ function DrawLib.new(sFOV, tFunc, mCenter)
         self.fov.Thickness = 1
         self.fov.Transparency = 1
         self.fov.Filled = false
-        self.fov.NumSides = 256
+        self.fov.NumSides = 64
         self.fov.Visible = self.on
 
         self.line = Drawing.new("Line")
@@ -2449,7 +2543,7 @@ function DrawLib.new(sFOV, tFunc, mCenter)
             else
                 set = false
             end
-            DrawingImmediate.Circle(pos, renderRadius, cSet(set), 1, 256, 1)
+            DrawingImmediate.Circle(pos, renderRadius, cSet(set), 1, 64, 1)
         end
     end) or RunService.RenderStepped:Connect(function()
         local cam = workspace.CurrentCamera
@@ -2555,7 +2649,83 @@ function DrawLib:terminate()
 end
 
 local function setupWarTycoonBulletHook()
-    if Env.__YUI_WT_HOOKED then
+    Env.__YUI_AC_HANDLER = function(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
+        local getter = Env.__YUI_SILENT_GET_TARGET
+        local c = getter and getter(origin, true) or nil
+        if c then
+            local dir = c.Position - origin
+            local unitDir = dir.Magnitude > 0.001 and dir.Unit or direction
+            local targetModel = c.Parent or c
+            if Env.sneeky_wallbang then
+                local wbParams = RaycastParams.new()
+                wbParams.FilterType = Enum.RaycastFilterType.Include
+                wbParams.FilterDescendantsInstances = {targetModel}
+                wbParams.IgnoreWater = true
+                wbParams.RespectCanCollide = false
+
+                local function pierceWallsOnly(_, rayResult)
+                    local hitInst = rayResult and rayResult.Instance
+                    if hitInst and (hitInst == targetModel or hitInst:IsDescendantOf(targetModel)) then
+                        return false
+                    end
+                    return true
+                end
+
+                if type(castDataPacket) == "table" then
+                    if castDataPacket.__yuiOrigParams == nil then
+                        castDataPacket.__yuiOrigParams = castDataPacket.RaycastParams or false
+                    end
+                    if castDataPacket.__yuiOrigPierce == nil then
+                        castDataPacket.__yuiOrigPierce = castDataPacket.CanPierceFunction or false
+                    end
+                    pcall(function()
+                        castDataPacket.RaycastParams = wbParams
+                        castDataPacket.CanPierceFunction = pierceWallsOnly
+                    end)
+                end
+                if type(caster) == "table" and type(caster.RayInfo) == "table" then
+                    if caster.__yuiOrigParams == nil then
+                        caster.__yuiOrigParams = caster.RayInfo.Parameters or false
+                    end
+                    pcall(function()
+                        caster.RayInfo.Parameters = wbParams
+                        caster.RayInfo.CanPierceCallback = pierceWallsOnly
+                    end)
+                end
+
+                local castObj = oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+                if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
+                    pcall(function()
+                        castObj.RayInfo.Parameters = wbParams
+                        castObj.RayInfo.CanPierceCallback = pierceWallsOnly
+                    end)
+                end
+                return castObj
+            else
+                if type(castDataPacket) == "table" then
+                    if castDataPacket.__yuiOrigParams ~= nil then
+                        pcall(function()
+                            castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
+                        end)
+                    end
+                    if castDataPacket.__yuiOrigPierce ~= nil then
+                        pcall(function()
+                            castDataPacket.CanPierceFunction = (castDataPacket.__yuiOrigPierce ~= false) and castDataPacket.__yuiOrigPierce or nil
+                        end)
+                    end
+                end
+                if type(caster) == "table" and type(caster.RayInfo) == "table" and caster.__yuiOrigParams ~= nil then
+                    pcall(function()
+                        caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
+                    end)
+                end
+                return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+            end
+        end
+        return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
+    end
+
+    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 3 then
         Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
         return true
     end
@@ -2580,46 +2750,21 @@ local function setupWarTycoonBulletHook()
 
     local old
     old = clonefunction(hookfunction(rawget(ac, "new"), newcclosure(function(caster, origin, direction, velocity, castDataPacket, ...)
-        local getter = Env.__YUI_SILENT_GET_TARGET
-        local c = getter and getter(origin) or nil
-        if c then
-            local dir = c.Position - origin
-            local unitDir = dir.Magnitude > 0.001 and dir.Unit or direction
-            if Env.sneeky_wallbang then
-                local wbParams = RaycastParams.new()
-                wbParams.FilterType = Enum.RaycastFilterType.Include
-                wbParams.FilterDescendantsInstances = {c.Parent or c}
-                wbParams.IgnoreWater = true
-                if type(castDataPacket) == "table" then
-                    pcall(function()
-                        castDataPacket.RaycastParams = wbParams
-                        castDataPacket.CanPierceFunction = function() return true end
-                    end)
-                end
-                if type(caster) == "table" and type(caster.RayInfo) == "table" then
-                    pcall(function() caster.RayInfo.Parameters = wbParams end)
-                end
-                local castObj = old(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
-                if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
-                    pcall(function()
-                        castObj.RayInfo.Parameters = wbParams
-                        castObj.RayInfo.CanPierceCallback = function() return true end
-                    end)
-                end
-                return castObj
-            end
-            return old(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+        local handler = Env.__YUI_AC_HANDLER
+        if handler then
+            return handler(old, caster, origin, direction, velocity, castDataPacket, ...)
         end
         return old(caster, origin, direction, velocity, castDataPacket, ...)
     end)))
 
     Env.__YUI_WT_HOOKED = true
+    Env.__YUI_WT_HOOK_VER = 3
     Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
     return true
 end
 
 ----------------------------------------------------------------
--- Video-Style Player ESP (20Hz Dirty-Checked Zero-Lag)
+-- Video-Style Player ESP (Billboard-Only Dirty-Checked Zero-Lag)
 ----------------------------------------------------------------
 local ESPModule = {}
 
@@ -2640,7 +2785,6 @@ function ESPModule.removeEntry(plr)
     local entry = Runtime.ESP.Entries[plr]
     if entry then
         if entry.billboard then pcall(function() entry.billboard:Destroy() end) end
-        if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
         Runtime.ESP.Entries[plr] = nil
     end
 end
@@ -2648,7 +2792,7 @@ end
 function ESPModule.getOrCreateEntry(plr)
     local entry = Runtime.ESP.Entries[plr]
     local espGui = ESPModule.ensureGui()
-    if entry and entry.billboard and entry.billboard.Parent and entry.highlight and entry.highlight.Parent then
+    if entry and entry.billboard and entry.billboard.Parent then
         return entry
     end
     ESPModule.removeEntry(plr)
@@ -2675,23 +2819,13 @@ function ESPModule.getOrCreateEntry(plr)
     lbl.Text = ""
     lbl.Parent = bb
 
-    local hl = Instance.new("Highlight")
-    hl.Name = Core.randomGuidName()
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.FillTransparency = 0.65
-    hl.OutlineTransparency = 0.15
-    hl.Enabled = false
-    hl.Parent = espGui
-
     entry = {
         billboard   = bb,
         label       = lbl,
-        highlight   = hl,
+        lastName    = nil,
         lastHp      = nil,
         lastStuds   = nil,
         lastAdornee = nil,
-        lastChar    = nil,
-        lastColor   = nil,
         lastEnabled = false,
     }
     Runtime.ESP.Entries[plr] = entry
@@ -2713,63 +2847,50 @@ function ESPModule.start()
                 if entry.lastEnabled then
                     entry.lastEnabled = false
                     if entry.billboard then entry.billboard.Enabled = false end
-                    if entry.highlight then entry.highlight.Enabled = false end
                 end
             end
             return
         end
 
         espAcc += (dt or 0.016)
-        local stepInterval = Config.AIPerfMode and 0.065 or 0.05
+        local stepInterval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.08 or 0.05
         if espAcc < stepInterval then return end
         espAcc = 0
 
-        local myChar = Player.Character
-        local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart or myChar:FindFirstChild("Head"))
+        local myEntry = PlayerCache[Player]
+        local myRoot = myEntry and (myEntry.root or myEntry.head)
         local cam = workspace.CurrentCamera
         local refOrigin = (myRoot and myRoot.Position) or (cam and cam.CFrame.Position)
 
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= Player then
+        for plr, pEntry in pairs(PlayerCache) do
+            if plr ~= Player and plr.Parent then
                 local entry = ESPModule.getOrCreateEntry(plr)
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local head = char and char:FindFirstChild("Head")
-                local root = char and (head or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart"))
+                local char = pEntry.char
+                local hum = pEntry.hum
+                local adornee = pEntry.targetPart
 
-                if char and hum and hum.Health > 0 and root then
+                if char and char.Parent and hum and hum.Health > 0 and adornee and adornee.Parent then
                     local hp = M.floor(hum.Health * 10 + 0.5) / 10
-                    local studs = refOrigin and M.floor((root.Position - refOrigin).Magnitude + 0.5) or 0
-                    local teamCol = (plr.TeamColor and plr.TeamColor.Color) or Theme.Green
-                    local adornee = head or root
+                    local studs = refOrigin and M.floor((adornee.Position - refOrigin).Magnitude + 0.5) or 0
+                    local plrName = plr.Name
 
-                    if entry.lastHp ~= hp or entry.lastStuds ~= studs then
+                    if entry.lastHp ~= hp or entry.lastStuds ~= studs or entry.lastName ~= plrName then
+                        entry.lastName = plrName
                         entry.lastHp = hp
                         entry.lastStuds = studs
-                        entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plr.Name, tostring(hp), studs)
+                        entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plrName, tostring(hp), studs)
                     end
                     if entry.lastAdornee ~= adornee then
                         entry.lastAdornee = adornee
                         entry.billboard.Adornee = adornee
                     end
-                    if entry.lastColor ~= teamCol then
-                        entry.lastColor = teamCol
-                        entry.highlight.FillColor = teamCol
-                        entry.highlight.OutlineColor = teamCol
-                    end
-                    if entry.lastChar ~= char then
-                        entry.lastChar = char
-                        entry.highlight.Adornee = char
-                    end
                     if not entry.lastEnabled then
                         entry.lastEnabled = true
                         entry.billboard.Enabled = true
-                        entry.highlight.Enabled = true
                     end
                 elseif entry.lastEnabled then
                     entry.lastEnabled = false
                     entry.billboard.Enabled = false
-                    entry.highlight.Enabled = false
                 end
             end
         end
@@ -3598,7 +3719,20 @@ local function startPerfAndCharLoops()
         Perf.luaHeapMb = collectgarbage("count") / 1024
     end
 
-    local lastHudRefresh, lastPingSample, lastFpsEnforce = 0, 0, 0
+    task.spawn(function()
+        while myGen == Runtime.Gen and Config.Active do
+            local UI = Runtime.UI
+            local hudVisible = UI and UI.Main and UI.Main.Visible and not Config.Minimized and Runtime.activeTabName == "Performance"
+            if hudVisible or Config.AIPerfMode then
+                sampleLivePerfTelemetry()
+                task.wait(0.65)
+            else
+                task.wait(1.0)
+            end
+        end
+    end)
+
+    local lastHudRefresh, lastFpsEnforce = 0, 0
     Core.trackCombat(RunService.RenderStepped:Connect(function(renderDt)
         if myGen ~= Runtime.Gen or not Config.Active then return end
         local workT0 = M.clock()
@@ -3638,11 +3772,6 @@ local function startPerfAndCharLoops()
             if not jumpActive then
                 Perf.baselineFPS += (Telemetry.liveRawFPS - Perf.baselineFPS) * 0.05
             end
-        end
-
-        if now - lastPingSample >= 0.45 then
-            lastPingSample = now
-            sampleLivePerfTelemetry()
         end
 
         if now - Perf.lastCycleMeasureTime >= 1.0 then
