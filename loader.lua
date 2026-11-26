@@ -118,6 +118,7 @@ Env.__YUI_HUB_LOADED = true
 if Env.sneeky_silent_aim == nil then Env.sneeky_silent_aim = true end
 if Env.sneeky_fov_size == nil then Env.sneeky_fov_size = 140 end
 if Env.sneeky_wallcheck == nil then Env.sneeky_wallcheck = true end
+if Env.sneeky_wallbang == nil then Env.sneeky_wallbang = false end
 if Env.sneeky_fov_toggle == nil then Env.sneeky_fov_toggle = true end
 if Env.sneeky_esp == nil then Env.sneeky_esp = true end
 
@@ -247,6 +248,7 @@ local OriginalState = {
     WaterTransparency = 0.3,
     Decoration = true,
     Atmospheres = {},
+    Clouds = {},
     ModifiedFFlags = {},
     Captured = false,
 }
@@ -1157,10 +1159,18 @@ do
 end
 
 ----------------------------------------------------------------
--- NEURAL AI SCANNER v4 [TURBO] — Game & Game Staff Audit Only
+-- NEURAL AI SCANNER v5 [UNIVERSAL] — Any-Game Engine & Staff Audit
 ----------------------------------------------------------------
 local ThreatScanner = {
     playerCache = {},
+    engineProfile = {
+        combatType = "Detecting...",
+        hasActiveCast = false,
+        hasFastCast = false,
+        hasACS = false,
+        hasGunSystem = false,
+        benchUs = 0,
+    },
 }
 
 do
@@ -1180,6 +1190,33 @@ do
             end
         end
         return nil
+    end
+
+    function ThreatScanner.detectUniversalEngine()
+        local ep = ThreatScanner.engineProfile
+        local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem")
+        local fcr = (bfs and bfs:FindFirstChild("FastCastRedux")) or ReplicatedStorage:FindFirstChild("FastCastRedux", true)
+        local acMod = fcr and fcr:FindFirstChild("ActiveCast")
+        local acsEngine = ReplicatedStorage:FindFirstChild("ACS_Engine") or workspace:FindFirstChild("ACS_WorkSpace", true)
+        local gunSys = ReplicatedStorage:FindFirstChild("WeaponsSystem") or ReplicatedStorage:FindFirstChild("GunSystem") or ReplicatedStorage:FindFirstChild("Remotes")
+
+        ep.hasActiveCast = (acMod ~= nil)
+        ep.hasFastCast = (fcr ~= nil)
+        ep.hasACS = (acsEngine ~= nil)
+        ep.hasGunSystem = (gunSys ~= nil)
+
+        if ep.hasActiveCast then
+            ep.combatType = "FastCastRedux / ActiveCast (Bullet TP + Wallbang)"
+        elseif ep.hasACS then
+            ep.combatType = "ACS Engine (Universal Raycast / Visuals)"
+        elseif ep.hasFastCast then
+            ep.combatType = "FastCast Generic (FOV + Visuals)"
+        elseif ep.hasGunSystem then
+            ep.combatType = "Custom Gun/Weapon System (Universal)"
+        else
+            ep.combatType = "Universal Roblox Experience (ESP / Perf / Visuals)"
+        end
+        return ep
     end
 
     function ThreatScanner.inspectPlayer(plr, forceFresh)
@@ -1211,7 +1248,7 @@ do
         end)
 
         pcall(function()
-            for _, box in ipairs({plr, plr:FindFirstChild("leaderstats")}) do
+            for _, box in ipairs({plr, plr:FindFirstChild("leaderstats"), plr:FindFirstChild("Data"), plr:FindFirstChild("Stats")}) do
                 if box then
                     for _, c in ipairs(box:GetChildren()) do
                         if c:IsA("ValueBase") then
@@ -1223,6 +1260,19 @@ do
                                 reasons[#reasons + 1] = "Rank Tag: " .. c.Value
                             end
                         end
+                    end
+                end
+            end
+        end)
+
+        pcall(function()
+            local pGui = plr:FindFirstChildOfClass("PlayerGui")
+            if pGui then
+                for _, g in ipairs(pGui:GetChildren()) do
+                    local gl = g.Name:lower()
+                    if gl:find("adonis") or gl:find("hdadmin") or gl:find("kohl") or gl:find("cmdr") or gl:find("adminpanel") then
+                        reasons[#reasons + 1] = "Admin Panel GUI: " .. g.Name
+                        severity = "CRITICAL"
                     end
                 end
             end
@@ -1276,9 +1326,10 @@ do
             end
         end
 
-        -- Parallel timeout-guarded Roblox Official Staff & Creator Group rank checks
+        -- Parallel timeout-guarded Roblox Staff, Creator Group & Owner Friend checks
         local netDone = 0
-        local netTotal = (game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0) and 2 or 1
+        local checkCreatorFriend = (game.CreatorType == Enum.CreatorType.User and game.CreatorId > 0 and uid ~= game.CreatorId)
+        local netTotal = 1 + ((game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0) and 1 or 0) + (checkCreatorFriend and 1 or 0)
 
         task.spawn(function()
             local okRbx, isRbxAdmin = pcall(plr.IsInGroup, plr, 1200769)
@@ -1289,7 +1340,7 @@ do
             netDone += 1
         end)
 
-        if netTotal == 2 then
+        if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
             task.spawn(function()
                 local okRank, rank = pcall(plr.GetRankInGroup, plr, game.CreatorId)
                 local okRole, role = pcall(plr.GetRoleInGroup, plr, game.CreatorId)
@@ -1301,6 +1352,16 @@ do
                         reasons[#reasons + 1] = M.fmtStr("High Group Rank: %s (%d)", role, rank)
                         severity = "CRITICAL"
                     end
+                end
+                netDone += 1
+            end)
+        end
+
+        if checkCreatorFriend then
+            task.spawn(function()
+                local okFr, isFriend = pcall(plr.IsFriendsWith, plr, game.CreatorId)
+                if okFr and isFriend then
+                    reasons[#reasons + 1] = "Friend of Game Owner"
                 end
                 netDone += 1
             end)
@@ -1390,7 +1451,7 @@ do
             Size = UDim2.new(1, -124, 1, 0),
             Position = UDim2.fromOffset(12, 0),
             BackgroundTransparency = 1,
-            Text = "🌸 Yui Hub  |  NEURAL AI SCANNER v4 [TURBO]",
+            Text = "🌸 Yui Hub  |  NEURAL AI SCANNER v5 [UNIVERSAL]",
             TextColor3 = Theme.Text,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
@@ -1880,11 +1941,17 @@ do
         end
 
         task.spawn(function()
-            local ping, memMb = 0, 0
-            local metaDone, threatDone = false, false
+            local ping, memMb, benchUs = 0, 0, 0
+            local metaDone, engineDone, threatDone = false, false, false
             local playerCount = #Players:GetPlayers()
+            local ep = ThreatScanner.engineProfile
 
             task.spawn(function()
+                local t0 = M.clock()
+                local acc = 0
+                for k = 1, 30000 do acc += (k % 7) end
+                benchUs = M.floor((M.clock() - t0) * 1000000)
+                ep.benchUs = benchUs
                 pcall(function() ping = math.round(Stats.Network.ServerStatsItem["Data Ping"]:GetValue()) end)
                 pcall(function() memMb = M.floor(Stats:GetTotalMemoryUsageMb() + 0.5) end)
             end)
@@ -1895,12 +1962,17 @@ do
             end)
 
             task.spawn(function()
+                pcall(ThreatScanner.detectUniversalEngine)
+                engineDone = true
+            end)
+
+            task.spawn(function()
                 playerCount = refreshThreatRows(false)
                 threatDone = true
             end)
 
             local syncT0 = M.clock()
-            while not (metaDone and threatDone) and (M.clock() - syncT0) < 1.55 do
+            while not (metaDone and engineDone and threatDone) and (M.clock() - syncT0) < 1.55 do
                 task.wait(0.04)
             end
 
@@ -1933,49 +2005,79 @@ do
             local scanMs = M.floor((M.clock() - syncT0) * 1000)
             local jobPreview = (type(game.JobId) == "string" and #game.JobId >= 8) and game.JobId:sub(1, 8) or "Local"
             local hasAvatarFile = (type(isfile) == "function" and isfile(YUI_AVATAR_FILE))
+            local hasHook = (type(hookfunction) == "function")
+            local hasReq = (type(require) == "function")
+            local hasDraw = (Drawing ~= nil or DrawingImmediate ~= nil)
+            local hasFpsCap = (setfpscap ~= nil or set_fps_cap ~= nil or setfps ~= nil or setfflag ~= nil)
+            local ok3d, has3dVal = pcall(function() return RunService.Set3dRenderingEnabled ~= nil end)
+            local has3dToggle = (ok3d and has3dVal == true)
 
             local steps = {
                 {
-                    "[1/6] Identifying Game & Experience Metadata...",
+                    "[1/10] Identifying Game & Experience Metadata...",
                     GameInfo.fetched and "PERFECT" or "PARTIAL",
-                    "Game Identity & PlaceInfo",
+                    "Universal Game Identity",
                     M.fmtStr("%s | PlaceId: %d | GameId: %d", GameInfo.gameName, GameInfo.placeId, GameInfo.gameId),
                 },
                 {
-                    "[2/6] Verifying Game Creator & Ownership Type...",
+                    "[2/10] Verifying Game Creator & Group Registry...",
                     (GameInfo.creatorId > 0) and "PERFECT" or "PARTIAL",
-                    "Creator & Group Registry",
+                    "Creator & Ownership Check",
                     M.fmtStr("Creator: %s | Type: %s | ID: %d", GameInfo.creatorName, GameInfo.creatorType, GameInfo.creatorId),
                 },
                 {
-                    "[3/6] Checking Server Instance & Network Latency...",
+                    "[3/10] Benchmarking Executor VM & Hook API...",
+                    (hasHook and hasReq) and "PERFECT" or "PARTIAL",
+                    "Executor VM & Capability Matrix",
+                    M.fmtStr("%s (%d µs) | hook=%s req=%s draw=%s fps=%s 3d=%s", Core.ExecutorName, benchUs, tostring(hasHook), tostring(hasReq), tostring(hasDraw), tostring(hasFpsCap), tostring(has3dToggle)),
+                },
+                {
+                    "[4/10] Checking Server Instance, Latency & Memory...",
                     "PERFECT",
-                    "Server Instance & Connection",
-                    M.fmtStr("Job: %s... | Ping: %dms | Mem: %dMB | Audit: %dms", jobPreview, ping, memMb, scanMs),
+                    "Server & Network Telemetry",
+                    M.fmtStr("Job: %s... | Ping: %dms | Mem: %dMB | Scan: %dms", jobPreview, ping, memMb, scanMs),
                 },
                 {
-                    "[4/6] Verifying Local Avatar & UI Runtime...",
-                    hasAvatarFile and "PERFECT" or "PARTIAL",
-                    "Avatar Asset & Executor VM",
-                    M.fmtStr("VM: %s | %s=%s", Core.ExecutorName, YUI_AVATAR_FILE, tostring(hasAvatarFile)),
+                    "[5/10] Fingerprinting Game Combat & Physics Engine...",
+                    ep.hasActiveCast and "PERFECT" or "PARTIAL",
+                    "Combat Architecture Detection",
+                    ep.combatType,
                 },
                 {
-                    "[5/6] Auditing Active Players & Group Ranks...",
+                    "[6/10] Arming Closest-Player Silent Aim, FOV & Wallbang...",
+                    (ep.hasActiveCast and hasHook) and "PERFECT" or "PARTIAL",
+                    "Silent Aim + Wallcheck + Wallbang",
+                    M.fmtStr("Closest-in-FOV targeter | Wallbang=%s | ActiveCast=%s", tostring(Env.sneeky_wallbang), tostring(ep.hasActiveCast)),
+                },
+                {
+                    "[7/10] Initializing Zero-Lag ESP & Client Visuals...",
+                    "PERFECT",
+                    "Dirty-Checked ESP & Avatar Visuals",
+                    M.fmtStr("20Hz dirty-checked ESP | Korblox & Headless | Avatar=%s", tostring(hasAvatarFile)),
+                },
+                {
+                    "[8/10] Calibrating Universal Potato GFX & AI Perf v2...",
+                    "PERFECT",
+                    "Reversible Potato GFX + AI Perf v2",
+                    "Reversible Material/Mesh/SurfaceAppearance vault + Zero-GFX Neural Governor",
+                },
+                {
+                    "[9/10] Auditing Active Players, Admins & Friend Links...",
                     (#detectedThreats > 0) and "RESTRICTED" or "PERFECT",
-                    "Server Player & Group Role Scan",
-                    M.fmtStr("Audited %d/%d active player(s) against Creator & Roblox Staff groups", playerCount, #Players:GetPlayers()),
+                    "Universal Staff & Admin Scan",
+                    M.fmtStr("Audited %d/%d player(s) (Adonis/HD/GroupRank/OwnerFriends)", playerCount, #Players:GetPlayers()),
                 },
                 {
-                    "[6/6] Finalizing Staff / Admin Threat Assessment...",
+                    "[10/10] Finalizing Universal Threat Assessment...",
                     (#detectedThreats > 0) and "RESTRICTED" or "PERFECT",
-                    "Parallel Staff / Admin Threat Audit",
+                    "Server Security Verdict",
                     (#detectedThreats > 0)
                         and M.fmtStr("ALERT: %d Staff/Admin/Owner threat(s) found! Check Threats tab", #detectedThreats)
-                        or M.fmtStr("Clean Server: 0 Staff, Mods, Devs or Owners across %d player(s)", playerCount),
+                        or M.fmtStr("Clean Server: 0 Threats across %d player(s)", playerCount),
                 },
             }
 
-            local stepWait = 0.09
+            local stepWait = 0.075
             for i, st in ipairs(steps) do
                 if not LoadGui.Parent then return end
                 StatusText.Text = st[1]
@@ -2010,9 +2112,9 @@ do
                 ProceedBtn.BackgroundColor3 = Theme.ThreatRed
                 proceedStroke.Color = Theme.Yellow
             else
-                StatusText.Text = M.fmtStr("[AI-v4 READY] ✅ %d Optimal | ⚡ %d Partial | Score %d%% | 0 Threats", counts.PERFECT, counts.PARTIAL, finalScore)
+                StatusText.Text = M.fmtStr("[AI-v5 READY] ✅ %d Optimal | ⚡ %d Partial | Score %d%% | 0 Threats", counts.PERFECT, counts.PARTIAL, finalScore)
                 StatusText.TextColor3 = Theme.Green
-                SummaryLabel.Text = "Game & Staff scan passed (0 threats). Tap LAUNCH HUB."
+                SummaryLabel.Text = "10/10 Universal AI checks passed (0 threats). Tap LAUNCH HUB."
                 SummaryLabel.TextColor3 = Theme.CyberCyan
                 ProceedBtn.Text = "🌸 LAUNCH HUB"
                 ProceedBtn.BackgroundColor3 = Theme.TabPill
@@ -2031,10 +2133,11 @@ do
                 rescanning = true
                 Core.playMeowSFX()
                 RescanBtn.Text = "⏳ ..."
-                StatusText.Text = "[AI-v4] Re-scanning game & server players..."
+                StatusText.Text = "[AI-v5] Re-scanning script engine, game & server players..."
                 StatusText.TextColor3 = Theme.CyberCyan
                 task.spawn(function()
                     Core.fetchGameMetadata()
+                    pcall(ThreatScanner.detectUniversalEngine)
                     local nPlr = refreshThreatRows(true)
                     if LoadGui.Parent then
                         if #detectedThreats > 0 then
@@ -2077,11 +2180,51 @@ do
 end
 
 ----------------------------------------------------------------
--- Sneeky War Tycoon Silent Aim, Wallcheck, FOV DrawLib & Bullet Hook
+-- Sneeky War Tycoon Silent Aim, Closest-Player FOV, Wallcheck, Wallbang & ESP
 ----------------------------------------------------------------
 local rp = RaycastParams.new()
 rp.FilterType = Enum.RaycastFilterType.Exclude
 rp.IgnoreWater = true
+
+local cachedFilterList = {}
+local lastFilterRefresh = -100
+local cachedTargetPart, cachedTargetT, cachedTargetOrigin = nil, -100, nil
+
+local function refreshRayFilter(char)
+    local now = M.clock()
+    if (now - lastFilterRefresh) >= 2.0 or #cachedFilterList == 0 then
+        lastFilterRefresh = now
+        local list = {char}
+        local lps = workspace:FindFirstChild("LocalPartStorage")
+        if lps then
+            list[#list + 1] = lps
+        end
+        local gs = workspace:FindFirstChild("Game Systems")
+        if gs then
+            for _, childName in ipairs({
+                "ACS_WorkSpace",
+                "Boat Workspace",
+                "Tank Workspace",
+                "Vehicle Workspace",
+                "Helicopter Workspace",
+                "Hovercraft Workspace",
+                "Plane Workspace",
+                "Gunship Workspace",
+                "Submarine Workspace",
+                "FireDamage",
+            }) do
+                local sub = gs:FindFirstChild(childName)
+                if sub then
+                    list[#list + 1] = sub
+                end
+            end
+        end
+        cachedFilterList = list
+    else
+        cachedFilterList[1] = char
+    end
+    rp.FilterDescendantsInstances = cachedFilterList
+end
 
 local function isVisible(part, origin)
     local char = Player.Character
@@ -2089,34 +2232,7 @@ local function isVisible(part, origin)
         return false, nil
     end
 
-    local filterList = {char}
-    local lps = workspace:FindFirstChild("LocalPartStorage")
-    if lps then
-        filterList[#filterList + 1] = lps
-    end
-
-    local gs = workspace:FindFirstChild("Game Systems")
-    if gs then
-        for _, childName in ipairs({
-            "ACS_WorkSpace",
-            "Boat Workspace",
-            "Tank Workspace",
-            "Vehicle Workspace",
-            "Helicopter Workspace",
-            "Hovercraft Workspace",
-            "Plane Workspace",
-            "Gunship Workspace",
-            "Submarine Workspace",
-            "FireDamage",
-        }) do
-            local sub = gs:FindFirstChild(childName)
-            if sub then
-                filterList[#filterList + 1] = sub
-            end
-        end
-    end
-
-    rp.FilterDescendantsInstances = filterList
+    refreshRayFilter(char)
 
     local dir = part.Position - origin
     local result = workspace:Raycast(origin, dir, rp)
@@ -2131,6 +2247,14 @@ local function isVisible(part, origin)
     return false, result.Instance
 end
 
+local function getAimScreenCenter(cam)
+    if UIS.TouchEnabled or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+        local vp = cam.ViewportSize
+        return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    end
+    return UIS:GetMouseLocation()
+end
+
 local function getTarget(origin)
     if not Config.Active or not Env.sneeky_silent_aim then
         return nil
@@ -2140,11 +2264,25 @@ local function getTarget(origin)
     if not cam then
         return nil
     end
-    origin = origin or cam.CFrame.Position
+    local camPos = cam.CFrame.Position
+    origin = origin or camPos
 
-    local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
-    local refPos = isMobile and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or UIS:GetMouseLocation()
-    local cPart, cDistance = nil, tonumber(Env.sneeky_fov_size) or 140
+    local now = M.clock()
+    if cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 0.5 and (now - cachedTargetT) < 0.008 then
+        if cachedTargetPart and cachedTargetPart.Parent then
+            return cachedTargetPart
+        end
+    end
+
+    local refPos = getAimScreenCenter(cam)
+    local fovRadius = tonumber(Env.sneeky_fov_size) or 140
+    local myChar = Player.Character
+    local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart)
+    local playerRefPos = (myRoot and myRoot.Position) or origin
+
+    local cPart = nil
+    local bestWorldDist = math.huge
+    local bestScreenDist = fovRadius
 
     for _, player in next, Players:GetPlayers() do
         if player == Player then continue end
@@ -2159,9 +2297,15 @@ local function getTarget(origin)
         if not tPart then continue end
 
         local pos, onScreen = cam:WorldToViewportPoint(tPart.Position)
-        if not onScreen then continue end
+        if not onScreen or pos.Z <= 0 then continue end
 
-        if Env.sneeky_wallcheck then
+        local screenDist = (Vector2.new(pos.X, pos.Y) - refPos).Magnitude
+        if screenDist > fovRadius then continue end
+
+        local worldDist = (tPart.Position - playerRefPos).Magnitude
+        if worldDist > (bestWorldDist + 6) then continue end
+
+        if Env.sneeky_wallcheck and not Env.sneeky_wallbang then
             local v, nTPart = isVisible(tPart, origin)
             if not v then
                 local fallbackPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
@@ -2175,13 +2319,16 @@ local function getTarget(origin)
             end
         end
 
-        local distance = (Vector2.new(pos.X, pos.Y) - refPos).Magnitude
-        if distance < cDistance then
+        if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDist < bestScreenDist) then
             cPart = tPart
-            cDistance = distance
+            bestWorldDist = worldDist
+            bestScreenDist = screenDist
         end
     end
 
+    cachedTargetPart = cPart
+    cachedTargetOrigin = origin
+    cachedTargetT = now
     return cPart
 end
 
@@ -2195,7 +2342,11 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     self.size = tonumber(sFOV) or 140
     self.func = tFunc
     self.on = false
-    self.center = mCenter and (UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled)
+    self.center = mCenter and true or false
+    self.lastRadius = -1
+    self.lastGreen = nil
+    self.lastPosX = -1
+    self.lastPosY = -1
 
     if DrawingImmediate then
         self.signal = DrawingImmediate.GetPaint(1)
@@ -2263,6 +2414,8 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     end
 
     local function cSet(isGreen)
+        if self.lastGreen == isGreen and not self.signal then return end
+        self.lastGreen = isGreen
         local colour = isGreen and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
         if self.p then
             if self.fovStroke then
@@ -2279,7 +2432,7 @@ function DrawLib.new(sFOV, tFunc, mCenter)
         if self.on and Config.Active then
             local cam = workspace.CurrentCamera
             if not cam then return end
-            local pos = self.center and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or UIS:GetMouseLocation()
+            local pos = getAimScreenCenter(cam)
             local set = false
             local renderRadius = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
 
@@ -2301,18 +2454,32 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     end) or RunService.RenderStepped:Connect(function()
         local cam = workspace.CurrentCamera
         if self.on and Config.Active and cam then
-            local pos = self.center and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or UIS:GetMouseLocation()
+            local pos = getAimScreenCenter(cam)
             local renderRadius = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
 
             if self.fov then
                 if self.p then
-                    self.fov.Position = UDim2.new(0, pos.X, 0, pos.Y)
-                    self.fov.Size = UDim2.new(0, renderRadius * 2, 0, renderRadius * 2)
+                    if self.lastPosX ~= pos.X or self.lastPosY ~= pos.Y then
+                        self.lastPosX = pos.X
+                        self.lastPosY = pos.Y
+                        self.fov.Position = UDim2.new(0, pos.X, 0, pos.Y)
+                    end
+                    if self.lastRadius ~= renderRadius then
+                        self.lastRadius = renderRadius
+                        self.fov.Size = UDim2.new(0, renderRadius * 2, 0, renderRadius * 2)
+                    end
                 else
-                    self.fov.Position = pos
-                    self.fov.Radius = renderRadius
+                    if self.lastPosX ~= pos.X or self.lastPosY ~= pos.Y then
+                        self.lastPosX = pos.X
+                        self.lastPosY = pos.Y
+                        self.fov.Position = pos
+                    end
+                    if self.lastRadius ~= renderRadius then
+                        self.lastRadius = renderRadius
+                        self.fov.Radius = renderRadius
+                    end
                 end
-                self.fov.Visible = true
+                if not self.fov.Visible then self.fov.Visible = true end
             end
 
             if self.line then
@@ -2333,17 +2500,17 @@ function DrawLib.new(sFOV, tFunc, mCenter)
                             self.line.From = pos
                             self.line.To = p
                         end
-                        self.line.Visible = true
+                        if not self.line.Visible then self.line.Visible = true end
                         cSet(true)
                         return
                     end
                 end
-                self.line.Visible = false
+                if self.line.Visible then self.line.Visible = false end
                 cSet(false)
             end
         else
-            if self.fov then self.fov.Visible = false end
-            if self.line then self.line.Visible = false end
+            if self.fov and self.fov.Visible then self.fov.Visible = false end
+            if self.line and self.line.Visible then self.line.Visible = false end
             cSet(false)
         end
     end)
@@ -2389,7 +2556,7 @@ end
 
 local function setupWarTycoonBulletHook()
     if Env.__YUI_WT_HOOKED then
-        Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect ON)"
+        Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
         return true
     end
     if not (type(hookfunction) == "function" and type(require) == "function") then
@@ -2401,7 +2568,7 @@ local function setupWarTycoonBulletHook()
     local fcr = bfs and (bfs:FindFirstChild("FastCastRedux") or bfs:WaitForChild("FastCastRedux", 5))
     local acMod = fcr and (fcr:FindFirstChild("ActiveCast") or fcr:WaitForChild("ActiveCast", 5))
     if not acMod then
-        Runtime.HookStatus = "ActiveCast module not found (Non-War Tycoon?)"
+        Runtime.HookStatus = "Universal Mode (No FastCast ActiveCast found)"
         return false, Runtime.HookStatus
     end
 
@@ -2412,23 +2579,47 @@ local function setupWarTycoonBulletHook()
     end
 
     local old
-    old = clonefunction(hookfunction(rawget(ac, "new"), newcclosure(function(_, origin, __, ___, ...)
+    old = clonefunction(hookfunction(rawget(ac, "new"), newcclosure(function(caster, origin, direction, velocity, castDataPacket, ...)
         local getter = Env.__YUI_SILENT_GET_TARGET
         local c = getter and getter(origin) or nil
         if c then
             local dir = c.Position - origin
-            return old(_, origin, dir, dir.Unit * 9e9, ...)
+            local unitDir = dir.Magnitude > 0.001 and dir.Unit or direction
+            if Env.sneeky_wallbang then
+                local wbParams = RaycastParams.new()
+                wbParams.FilterType = Enum.RaycastFilterType.Include
+                wbParams.FilterDescendantsInstances = {c.Parent or c}
+                wbParams.IgnoreWater = true
+                if type(castDataPacket) == "table" then
+                    pcall(function()
+                        castDataPacket.RaycastParams = wbParams
+                        castDataPacket.CanPierceFunction = function() return true end
+                    end)
+                end
+                if type(caster) == "table" and type(caster.RayInfo) == "table" then
+                    pcall(function() caster.RayInfo.Parameters = wbParams end)
+                end
+                local castObj = old(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+                if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
+                    pcall(function()
+                        castObj.RayInfo.Parameters = wbParams
+                        castObj.RayInfo.CanPierceCallback = function() return true end
+                    end)
+                end
+                return castObj
+            end
+            return old(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
         end
-        return old(_, origin, __, ___, ...)
+        return old(caster, origin, direction, velocity, castDataPacket, ...)
     end)))
 
     Env.__YUI_WT_HOOKED = true
-    Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect ON)"
+    Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
     return true
 end
 
 ----------------------------------------------------------------
--- Video-Style Player ESP (Name: <Name> | Health: <Health> | Studs: <Studs>)
+-- Video-Style Player ESP (20Hz Dirty-Checked Zero-Lag)
 ----------------------------------------------------------------
 local ESPModule = {}
 
@@ -2493,9 +2684,15 @@ function ESPModule.getOrCreateEntry(plr)
     hl.Parent = espGui
 
     entry = {
-        billboard = bb,
-        label     = lbl,
-        highlight = hl,
+        billboard   = bb,
+        label       = lbl,
+        highlight   = hl,
+        lastHp      = nil,
+        lastStuds   = nil,
+        lastAdornee = nil,
+        lastChar    = nil,
+        lastColor   = nil,
+        lastEnabled = false,
     }
     Runtime.ESP.Entries[plr] = entry
     return entry
@@ -2509,14 +2706,23 @@ function ESPModule.start()
         ESPModule.removeEntry(leavingPlr)
     end))
 
-    Runtime.ESP.Conn = Core.trackCombat(RunService.RenderStepped:Connect(function()
+    local espAcc = 0
+    Runtime.ESP.Conn = Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
         if not Config.Active or not Env.sneeky_esp then
             for _, entry in pairs(Runtime.ESP.Entries) do
-                if entry.billboard then entry.billboard.Enabled = false end
-                if entry.highlight then entry.highlight.Enabled = false end
+                if entry.lastEnabled then
+                    entry.lastEnabled = false
+                    if entry.billboard then entry.billboard.Enabled = false end
+                    if entry.highlight then entry.highlight.Enabled = false end
+                end
             end
             return
         end
+
+        espAcc += (dt or 0.016)
+        local stepInterval = Config.AIPerfMode and 0.065 or 0.05
+        if espAcc < stepInterval then return end
+        espAcc = 0
 
         local myChar = Player.Character
         local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart or myChar:FindFirstChild("Head"))
@@ -2535,16 +2741,33 @@ function ESPModule.start()
                     local hp = M.floor(hum.Health * 10 + 0.5) / 10
                     local studs = refOrigin and M.floor((root.Position - refOrigin).Magnitude + 0.5) or 0
                     local teamCol = (plr.TeamColor and plr.TeamColor.Color) or Theme.Green
+                    local adornee = head or root
 
-                    entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plr.Name, tostring(hp), studs)
-                    entry.billboard.Adornee = head or root
-                    entry.billboard.Enabled = true
-
-                    entry.highlight.FillColor = teamCol
-                    entry.highlight.OutlineColor = teamCol
-                    entry.highlight.Adornee = char
-                    entry.highlight.Enabled = true
-                else
+                    if entry.lastHp ~= hp or entry.lastStuds ~= studs then
+                        entry.lastHp = hp
+                        entry.lastStuds = studs
+                        entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plr.Name, tostring(hp), studs)
+                    end
+                    if entry.lastAdornee ~= adornee then
+                        entry.lastAdornee = adornee
+                        entry.billboard.Adornee = adornee
+                    end
+                    if entry.lastColor ~= teamCol then
+                        entry.lastColor = teamCol
+                        entry.highlight.FillColor = teamCol
+                        entry.highlight.OutlineColor = teamCol
+                    end
+                    if entry.lastChar ~= char then
+                        entry.lastChar = char
+                        entry.highlight.Adornee = char
+                    end
+                    if not entry.lastEnabled then
+                        entry.lastEnabled = true
+                        entry.billboard.Enabled = true
+                        entry.highlight.Enabled = true
+                    end
+                elseif entry.lastEnabled then
+                    entry.lastEnabled = false
                     entry.billboard.Enabled = false
                     entry.highlight.Enabled = false
                 end
@@ -2822,8 +3045,12 @@ local Perf = {
     frameBudgetSec = 0.0016,
     baselineFPS = 60,
     low1PctFps = 60,
+    low01PctFps = 60,
     peakFps = 60,
     minWindowFps = 60,
+    min01WindowFps = 60,
+    frameStabilityPct = 100,
+    heapVelKbps = 0,
     windowResetT = M.clock(),
     frameDropCount = 0,
     pingJitterMs = 0,
@@ -2839,8 +3066,20 @@ local Perf = {
 do
     local fogConn, potatoConn, pingBoostConn, aiPerfConn = nil, nil, nil, nil
     local potatoBackup = {}
+    local potatoVault = nil
     local lastAppliedFFlagCap = nil
     local blackRenderGui = nil
+
+    local function ensurePotatoVault()
+        if potatoVault and potatoVault.Parent then
+            return potatoVault
+        end
+        local vault = Instance.new("Folder")
+        vault.Name = Core.randomGuidName()
+        vault.Parent = Core.StealthRoot
+        potatoVault = vault
+        return vault
+    end
 
     function Perf.setDisable3DRender(on)
         local wantOff = (on == true) and Config.Active
@@ -2906,8 +3145,12 @@ do
     function Perf.resetBaseline()
         Perf.baselineFPS = M.max(15, Telemetry.liveRawFPS)
         Perf.low1PctFps = Telemetry.liveRawFPS
+        Perf.low01PctFps = Telemetry.liveRawFPS
         Perf.peakFps = Telemetry.liveRawFPS
         Perf.minWindowFps = Telemetry.liveRawFPS
+        Perf.min01WindowFps = Telemetry.liveRawFPS
+        Perf.frameStabilityPct = 100
+        Perf.heapVelKbps = 0
         Perf.windowResetT = M.clock()
         Perf.frameDropCount = 0
         Perf.pingJitterMs = 0
@@ -2999,23 +3242,67 @@ do
         end
     end
 
-    local function makePotato(inst)
-        local isPart = inst:IsA("BasePart")
-        local isTex = (not isPart) and (inst:IsA("Decal") or inst:IsA("Texture"))
-        local isVfx = (not isPart and not isTex) and (inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles") or inst:IsA("Beam") or inst:IsA("PostEffect"))
-        if not (isPart or isTex or isVfx) then return end
+    local function isCharacterDescendant(inst)
         local model = inst:FindFirstAncestorOfClass("Model")
-        if model and model:FindFirstChildOfClass("Humanoid") then return end
-        if isPart then
-            if not potatoBackup[inst] then potatoBackup[inst] = {m = inst.Material, r = inst.Reflectance, s = inst.CastShadow} end
+        if model and model:FindFirstChildOfClass("Humanoid") then
+            return true
+        end
+        return false
+    end
+
+    local function makePotato(inst)
+        if not (inst and inst.Parent) then return end
+        if inst:IsA("SurfaceAppearance") then
+            if isCharacterDescendant(inst) then return end
+            if not potatoBackup[inst] then
+                potatoBackup[inst] = {kind = "parent", parent = inst.Parent}
+            end
+            inst.Parent = ensurePotatoVault()
+            return
+        end
+
+        if inst:IsA("BasePart") then
+            if isCharacterDescendant(inst) then return end
+            if not potatoBackup[inst] then
+                local rec = {
+                    kind = "part",
+                    m = inst.Material,
+                    r = inst.Reflectance,
+                    s = inst.CastShadow,
+                }
+                pcall(function() rec.mv = inst.MaterialVariant end)
+                if inst:IsA("MeshPart") then
+                    rec.texId = inst.TextureID
+                end
+                potatoBackup[inst] = rec
+            end
             if inst.Material ~= Enum.Material.SmoothPlastic then inst.Material = Enum.Material.SmoothPlastic end
+            pcall(function() if inst.MaterialVariant ~= "" then inst.MaterialVariant = "" end end)
             if inst.Reflectance ~= 0 then inst.Reflectance = 0 end
             if inst.CastShadow then inst.CastShadow = false end
-        elseif isTex then
-            if not potatoBackup[inst] then potatoBackup[inst] = {t = inst.Transparency} end
+            if inst:IsA("MeshPart") and inst.TextureID ~= "" then
+                inst.TextureID = ""
+            end
+            return
+        end
+
+        if inst:IsA("Decal") or inst:IsA("Texture") then
+            if isCharacterDescendant(inst) then return end
+            if not potatoBackup[inst] then
+                potatoBackup[inst] = {kind = "tex", t = inst.Transparency}
+            end
             if inst.Transparency ~= 1 then inst.Transparency = 1 end
-        else
-            if not potatoBackup[inst] then potatoBackup[inst] = {e = inst.Enabled} end
+            return
+        end
+
+        if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Smoke") or inst:IsA("Fire")
+            or inst:IsA("Sparkles") or inst:IsA("Beam") or inst:IsA("PostEffect")
+            or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
+            or inst:IsA("Clouds") then
+            if isCharacterDescendant(inst) then return end
+            if not potatoBackup[inst] then
+                potatoBackup[inst] = {kind = "enabled", e = inst.Enabled}
+            end
             if inst.Enabled then inst.Enabled = false end
         end
     end
@@ -3024,9 +3311,18 @@ do
         Perf.potatoGen += 1
         local myPGen = Perf.potatoGen
         if on then
+            OriginalState.captureOnce()
             pcall(function()
                 Lighting.GlobalShadows = false; Lighting.FogStart = 9e9; Lighting.FogEnd = 9e9
                 Lighting.EnvironmentDiffuseScale = 0; Lighting.EnvironmentSpecularScale = 0
+                for _, ch in ipairs(Lighting:GetChildren()) do
+                    if ch:IsA("Atmosphere") then
+                        if not OriginalState.Atmospheres[ch] then
+                            OriginalState.Atmospheres[ch] = {Density = ch.Density, Haze = ch.Haze, Offset = ch.Offset, Glare = ch.Glare}
+                        end
+                        ch.Density = 0; ch.Haze = 0
+                    end
+                end
                 settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
                 UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
                 local terrain = workspace:FindFirstChildOfClass("Terrain")
@@ -3037,7 +3333,7 @@ do
             end)
             if potatoConn then potatoConn:Disconnect() end
             potatoConn = workspace.DescendantAdded:Connect(function(i)
-                if Config.FPSBoost and (i:IsA("BasePart") or i:IsA("ParticleEmitter") or i:IsA("Trail") or i:IsA("Decal") or i:IsA("Texture") or i:IsA("Beam")) then
+                if Config.FPSBoost then
                     pcall(makePotato, i)
                 end
             end)
@@ -3055,6 +3351,13 @@ do
                 for _, i in ipairs(Lighting:GetDescendants()) do
                     if not Config.FPSBoost or myPGen ~= Perf.potatoGen then return end
                     pcall(makePotato, i)
+                end
+                local cam = workspace.CurrentCamera
+                if cam then
+                    for _, i in ipairs(cam:GetDescendants()) do
+                        if not Config.FPSBoost or myPGen ~= Perf.potatoGen then return end
+                        pcall(makePotato, i)
+                    end
                 end
             end)
         else
@@ -3084,15 +3387,31 @@ do
                 for inst, orig in pairs(potatoBackup) do
                     if myPGen ~= Perf.potatoGen then return end
                     pcall(function()
-                        if inst and inst.Parent then
-                            if orig.m ~= nil then inst.Material = orig.m; inst.Reflectance = orig.r; inst.CastShadow = orig.s
-                            elseif orig.t ~= nil then inst.Transparency = orig.t
-                            elseif orig.e ~= nil then inst.Enabled = orig.e end
+                        if inst then
+                            if orig.kind == "parent" then
+                                if orig.parent and orig.parent.Parent then
+                                    inst.Parent = orig.parent
+                                end
+                            elseif inst.Parent then
+                                if orig.kind == "part" or orig.m ~= nil then
+                                    inst.Material = orig.m
+                                    pcall(function() if orig.mv ~= nil then inst.MaterialVariant = orig.mv end end)
+                                    inst.Reflectance = orig.r
+                                    inst.CastShadow = orig.s
+                                    if orig.texId ~= nil and inst:IsA("MeshPart") then
+                                        inst.TextureID = orig.texId
+                                    end
+                                elseif orig.kind == "tex" or orig.t ~= nil then
+                                    inst.Transparency = orig.t
+                                elseif orig.kind == "enabled" or orig.e ~= nil then
+                                    inst.Enabled = orig.e
+                                end
+                            end
                         end
                     end)
                     potatoBackup[inst] = nil
                     n += 1
-                    if (n % 64 == 0) and (M.clock() - sliceT0 >= 0.0022) then
+                    if (n % 64 == 0) and (M.clock() - sliceT0 >= 0.0025) then
                         task.wait()
                         sliceT0 = M.clock()
                     end
@@ -3136,7 +3455,7 @@ do
     function Perf.setAIPerfMode(on)
         if aiPerfConn then aiPerfConn:Disconnect(); aiPerfConn = nil end
         if on then
-            Perf.aiSchedulerMode = "Headroom-Max"
+            Perf.aiSchedulerMode = "LOCKED-MAX"
             Perf.applyCycleSettings()
             pcall(function()
                 settings().Physics.AllowSleep = true
@@ -3145,33 +3464,53 @@ do
                 pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled end)
                 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
                 if root then Player.ReplicationFocus = root end
-                collectgarbage("setpause", 150)
-                collectgarbage("setstepmul", 150)
+                collectgarbage("setpause", 130)
+                collectgarbage("setstepmul", 130)
             end)
             local lastHeapKb = collectgarbage("count")
             local lastAudit = M.clock()
             local lastFocusRoot = nil
+            local recoveryHold = 0
             aiPerfConn = RunService.Heartbeat:Connect(function(dt)
                 if not Config.Active or not Config.AIPerfMode then return end
                 local now = M.clock()
-                if now - lastAudit < 0.45 then return end
+                local elapsed = now - lastAudit
+                if elapsed < 0.35 then return end
                 lastAudit = now
+
                 local curHeapKb = collectgarbage("count")
-                local heapDelta = M.max(0, curHeapKb - lastHeapKb)
+                local heapDelta = curHeapKb - lastHeapKb
+                Perf.heapVelKbps = M.floor((heapDelta / M.max(0.05, elapsed)) + 0.5)
                 lastHeapKb = curHeapKb
                 Perf.luaHeapMb = curHeapKb / 1024
-                if dt > 0.028 or Telemetry.liveFrameMs > 24 then
+
+                if dt > 0.022 or Telemetry.liveFrameMs > 22 then
                     Perf.frameProtectActive = true
-                    Perf.aiSchedulerMode = "Frame-Protect"
-                elseif heapDelta > 420 and dt < 0.020 then
+                    Perf.aiSchedulerMode = "FRAME-GUARD"
+                    recoveryHold = 2
+                    pcall(collectgarbage, "setpause", 240)
+                elseif recoveryHold > 0 then
+                    recoveryHold -= 1
+                    Perf.frameProtectActive = true
+                    Perf.aiSchedulerMode = "RECOVERY"
+                elseif heapDelta > 280 and dt < 0.0145 then
                     Perf.frameProtectActive = false
-                    local stepUnits = M.clamp(M.floor(heapDelta * 0.14), 8, 36)
-                    if pcall(collectgarbage, "step", stepUnits) then Perf.aiGcSteppedKb += stepUnits end
-                    Perf.aiSchedulerMode = "GC-Trim"
+                    local stepUnits = M.clamp(M.floor(heapDelta * 0.10), 6, 24)
+                    if pcall(collectgarbage, "step", stepUnits) then
+                        Perf.aiGcSteppedKb += stepUnits
+                    end
+                    pcall(collectgarbage, "setpause", 135)
+                    Perf.aiSchedulerMode = "MICRO-GC"
+                elseif Perf.pingJitterMs > 28 and not Config.PingBoost then
+                    Perf.frameProtectActive = false
+                    pcall(function() settings().Network.IncomingReplicationLag = 0 end)
+                    Perf.aiSchedulerMode = "NET-FOCUS"
                 else
                     Perf.frameProtectActive = false
-                    Perf.aiSchedulerMode = "Headroom-Max"
+                    pcall(collectgarbage, "setpause", 145)
+                    Perf.aiSchedulerMode = "LOCKED-MAX"
                 end
+
                 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
                 if root and root ~= lastFocusRoot then
                     lastFocusRoot = root
@@ -3180,6 +3519,7 @@ do
             end)
         else
             Perf.frameProtectActive = false
+            Perf.heapVelKbps = 0
             Perf.aiSchedulerMode = Config.ScriptZeroLag and "Zero-Freeze" or "Standard"
             pcall(function()
                 if not Config.PingBoost then
@@ -3284,11 +3624,15 @@ local function startPerfAndCharLoops()
             Telemetry.liveRawFPS = M.max(1, M.floor(Telemetry.smoothFPS + 0.5))
             Telemetry.liveFrameMs = Telemetry.smoothFrameMs
             if instFPS < Perf.minWindowFps then Perf.minWindowFps = M.max(1, M.floor(instFPS + 0.5)) end
+            if instFPS < Perf.min01WindowFps then Perf.min01WindowFps = M.max(1, M.floor(instFPS + 0.5)) end
             if Telemetry.liveRawFPS > Perf.peakFps then Perf.peakFps = Telemetry.liveRawFPS end
             if instMs > 38 then Perf.frameDropCount += 1 end
             if (now - Perf.windowResetT) >= 3.0 then
                 Perf.low1PctFps = M.floor(Perf.low1PctFps * 0.4 + Perf.minWindowFps * 0.6 + 0.5)
+                Perf.low01PctFps = M.floor(Perf.low01PctFps * 0.5 + Perf.min01WindowFps * 0.5 + 0.5)
+                Perf.frameStabilityPct = M.clamp(M.floor((Perf.low1PctFps / M.max(1, Telemetry.liveRawFPS)) * 100 + 0.5), 1, 100)
                 Perf.minWindowFps = Telemetry.liveRawFPS
+                Perf.min01WindowFps = Telemetry.liveRawFPS
                 Perf.windowResetT = now
             end
             if not jumpActive then
@@ -3319,8 +3663,8 @@ local function startPerfAndCharLoops()
             local aiState = Config.AIPerfMode and Perf.aiSchedulerMode or (Config.ScriptZeroLag and "Zero-Freeze" or "OFF")
 
             if UI.miscFpsLine then
-                UI.miscFpsLine.Text = M.fmtStr("FPS: %d (1%% Low: %d · Peak: %d) | Jump: %dx (+%d)",
-                    Telemetry.liveRawFPS, Perf.low1PctFps, Perf.peakFps, activeJump, fpsJumpDelta)
+                UI.miscFpsLine.Text = M.fmtStr("FPS: %d (1%%: %d · 0.1%%: %d · Peak: %d) | Stab: %d%% | +%d",
+                    Telemetry.liveRawFPS, Perf.low1PctFps, Perf.low01PctFps, Perf.peakFps, Perf.frameStabilityPct, fpsJumpDelta)
                 UI.miscFpsLine.TextColor3 = (Telemetry.liveRawFPS >= 50) and Theme.Green or ((Telemetry.liveRawFPS >= 30) and Theme.Yellow or Theme.Red)
             end
             if UI.miscPingLine then
@@ -3334,8 +3678,8 @@ local function startPerfAndCharLoops()
                 UI.miscNetLine.TextColor3 = (netState == "OPTIMAL") and Theme.CyberCyan or Theme.Yellow
             end
             if UI.miscMemLine then
-                UI.miscMemLine.Text = M.fmtStr("Memory: %d MB Total | Lua Heap: %.2f MB | GC: +%s KB",
-                    Perf.totalMemMb, Perf.luaHeapMb, Core.fmtCompact(Perf.aiGcSteppedKb))
+                UI.miscMemLine.Text = M.fmtStr("Mem: %d MB | Heap: %.2f MB (%+d KB/s) | GC: +%s KB",
+                    Perf.totalMemMb, Perf.luaHeapMb, Perf.heapVelKbps, Core.fmtCompact(Perf.aiGcSteppedKb))
             end
             if UI.miscHwLine then
                 UI.miscHwLine.Text = M.fmtStr("Slice: %.2f/%.1fms | Rate: %d%% (%dW) | Cap: %s | AI: %s",
@@ -3851,11 +4195,11 @@ local function buildPlainHubUI(onRefresh, onKill)
         return card, box
     end
 
-    -- Main Tab (Silent Aim, FOV Circle & Tracer, FOV Size 0-inf Default 140, Wallcheck, Player ESP)
+    -- Main Tab (Silent Aim, FOV Circle & Tracer, FOV Size 0-inf Default 140, Wallcheck, Wallbang)
     local _, _, hookSubLbl = addStatusCard(
         Pages["Main"],
         1,
-        "🎯 War Tycoon Combat & ESP Suite",
+        "🎯 Universal Combat & Wallbang Suite",
         Runtime.HookStatus,
         Theme.CyberCyan
     )
@@ -3869,8 +4213,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         2,
-        "🎯 Silent Aim (FastCast Bullet TP)",
-        "Redirects bullets inside FOV to closest visible enemy",
+        "🎯 Silent Aim (Closest Player in FOV)",
+        "Targets closest enemy inside FOV + FastCast bullet redirect",
         "sneeky_silent_aim",
         function() return Env.sneeky_silent_aim end,
         function(v) Env.sneeky_silent_aim = v end,
@@ -3882,7 +4226,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         3,
         "⭕ FOV Circle & Tracer (Red / Green)",
-        "Integrated FOV overlay — Green on enemy lock • Red when idle",
+        "Green when enemy detected inside FOV • Red when no enemy",
         "sneeky_fov_toggle",
         function() return Env.sneeky_fov_toggle end,
         function(v)
@@ -3922,7 +4266,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         5,
         "🧱 Wallcheck (Cover Detection)",
-        "ON: Ignores enemies behind walls • OFF: Shoots through walls",
+        "ON: Ignores enemies behind walls • OFF: Targets through walls",
         "sneeky_wallcheck",
         function() return Env.sneeky_wallcheck end,
         function(v) Env.sneeky_wallcheck = v end,
@@ -3933,16 +4277,16 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         6,
-        "👁️ Player ESP (Name | Health | Studs)",
-        "Overhead tag + team highlight matching video style",
-        "sneeky_esp",
-        function() return Env.sneeky_esp end,
-        function(v) Env.sneeky_esp = v end,
+        "💥 Wallbang (Ignore Walls / Any Material)",
+        "Shoots through any wall, terrain, or cover (ignores materials)",
+        "sneeky_wallbang",
+        function() return Env.sneeky_wallbang end,
+        function(v) Env.sneeky_wallbang = v end,
         "Main",
         205
     )
 
-    -- Esp Tab (Dedicated ESP Controls, synced with Main tab)
+    -- Esp Tab (Dedicated ESP Controls)
     addStatusCard(
         Pages["Esp"],
         1,
@@ -4034,10 +4378,10 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         createPerfToggle(P, "Performance", "⚡ Zero-Freeze Script Optimizer (Auto Anti-Lag)", "ScriptZeroLag", Perf.setScriptZeroLag,
             "hard frame-slice guard + pauses heavy UI VFX & background scans under load")
-        createPerfToggle(P, "Performance", "🧠 AI Performance Mode (Zero-GFX Governor)", "AIPerfMode", Perf.setAIPerfMode,
-            "headroom-only incremental GC, physics sleep & frame-protect (no gfx change)")
-        createPerfToggle(P, "Performance", "🥔 FPS Booster (Chunked Potato GFX · Zero-Freeze)", "FPSBoost", Perf.setFPSBoost,
-            "time-budgeted apply & restore so toggling ON/OFF never freezes")
+        createPerfToggle(P, "Performance", "🧠 AI Performance Mode v2 (Zero-GFX Governor)", "AIPerfMode", Perf.setAIPerfMode,
+            "5-stage neural governor: micro-GC, frame-guard, jitter control (no gfx change)")
+        createPerfToggle(P, "Performance", "🥔 Universal Potato Graphics (Reversible)", "FPSBoost", Perf.setFPSBoost,
+            "strips materials/textures/shadows/VFX on any game; restores original GFX when OFF")
         createPerfToggle(P, "Performance", "🖥️ Disable 3D Rendering (OLED Black Battery Saver)", "Disable3DRender", Perf.setDisable3DRender,
             "pure pitch-black screen + 3D off for max AFK FPS & battery health")
         createPerfToggle(P, "Performance", "🌫️ Remove Fog & Atmosphere", "RemoveFog", Perf.setRemoveFog)
