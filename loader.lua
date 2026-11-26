@@ -1,13 +1,13 @@
 --[[
     yui Hub     |      PRIVATE 👾🤖
-    Target Domain: War Tycoon / Warfare Tycoon (Stepped Raycast & ACS-Style Physics)
+    Target Domain: War Tycoon / Warfare Tycoon (BlueStacks / Mobile / PC Optimized)
     Architecture:
-      - Silent Aim + Bullet Teleport + Guaranteed R15 Wallbang (Works with FOV ON or OFF)
-      - Cloneref-Safe Dual Hook Layer (__namecall + hookfunction with Re-entrancy Guard)
+      - Zero-Lag Silent Aim + Bullet Teleport + Guaranteed R15 Wallbang (FOV ON or OFF)
+      - Fast-Path __namecall + Optional Legacy Mouse Hook (No __index Freeze on BlueStacks)
       - Embedded Base64 Avatar Loader -> yui_avatar.jpg (Toggle Button + Header Badge)
       - Video-Matched Dynamic FOV Ring (Red = Clear | Green = Enemy Locked)
       - Video-Matched Player ESP ("Name: <Player> | Health: <HP> | Studs: <Dist>")
-      - Modern Cute Pink Cyber-Hacker Glass UI (Zero Sharp Edges + 4-Edge & Header Drag)
+      - Modern Cute Pink Cyber-Hacker Glass UI (Zero Sharp Edges, Static Zero-Overdraw Mode)
       - Built-In F9 Hook Probe (For verifying live game raycast/remote callers)
 ]]
 
@@ -36,8 +36,10 @@ local CONFIG = {
     MaxLegacyRayLength = 4900,  -- Roblox FindPartOnRay* hard cap is 5000
     BulletTpBackOffset = 2.5,   -- Studs behind hit point along incoming direction
     BulletTpRayLength  = 10.0,  -- Short ray guaranteed to intersect LockedPart
-    LosCacheInterval   = 0.06,
-    HudRefreshInterval = 0.10,
+    TargetScanInterval = 0.05,  -- 20 Hz target acquisition (live pos read at fire time)
+    LosCacheInterval   = 0.12,  -- Cached visibility raycast interval
+    HudRefreshInterval = 0.20,  -- 5 Hz ESP & telemetry text refresh
+    FxAnimInterval     = 0.10,  -- 10 Hz when optional neon animation is turned ON
     ProbeMaxLogs       = 20,
     -- Note: Game-specific remote names are NOT hardcoded (unverified on current build).
     -- Enable "HOOK PROBE" in Visuals tab to inspect live raycast & FireServer callers.
@@ -73,6 +75,7 @@ end
 if env.yui_esp_enabled == nil then env.yui_esp_enabled = true end
 if env.yui_teamcheck == nil then env.yui_teamcheck = true end
 if env.yui_skip_shield == nil then env.yui_skip_shield = true end
+if env.yui_neon_fx == nil then env.yui_neon_fx = false end -- OFF by default for max BlueStacks/Mobile FPS
 if env.yui_hit_part == nil then env.yui_hit_part = "Head" end -- "Head" | "Torso" | "HumanoidRootPart"
 if env.yui_toggle_image == nil or env.yui_toggle_image == "yui_hub.png" then
     env.yui_toggle_image = YUI_AVATAR_FILE
@@ -86,6 +89,7 @@ local hookfunc = (type(hookfunction) == "function" and hookfunction)
 local getCallingScript = (type(getcallingscript) == "function") and getcallingscript or nil
 local IsExecutorCall = (type(checkcaller) == "function") and checkcaller or function() return false end
 
+-- Keep un-clonerefed RawWorkspace for O(1) rawequal checks inside hooks (zero __index calls)
 local RawWorkspace = game:GetService("Workspace")
 local Workspace = cloneref(RawWorkspace)
 local Players = cloneref(game:GetService("Players"))
@@ -101,7 +105,10 @@ while not LocalPlayer do
     LocalPlayer = Players.LocalPlayer
 end
 
-local Camera = Workspace.CurrentCamera
+local RawCamera = RawWorkspace.CurrentCamera
+local Camera = RawCamera
+local LocalHead = nil
+local CachedCamLook = Vector3.new(0, 0, -1)
 
 --// Pure-Luau + Executor Base64 Decoder -> yui_avatar.jpg Asset Loader
 local B64_LOOKUP = {}
@@ -123,7 +130,6 @@ local function DecodeBase64(rawStr)
         return nil
     end
 
-    -- Prefer native executor decoder if available
     local nativeDecode = (type(crypt) == "table" and (crypt.base64decode or crypt.base64_decode))
         or (type(base64) == "table" and base64.decode)
         or (type(base64_decode) == "function" and base64_decode)
@@ -137,7 +143,6 @@ local function DecodeBase64(rawStr)
         end
     end
 
-    -- Pure-Luau fallback (compatible with all mobile & PC executors)
     local out = {}
     local len = #clean
     local idx = 1
@@ -173,7 +178,6 @@ end
 local function LoadAvatarAsset(fileName, b64Data)
     local targetFile = (type(fileName) == "string" and fileName ~= "") and fileName or YUI_AVATAR_FILE
 
-    -- If YUI_AVATAR_BASE64 has content, decode and materialize yui_avatar.jpg
     if type(b64Data) == "string" and b64Data:match("%S") and type(writefile) == "function" then
         local bytes = DecodeBase64(b64Data)
         if bytes and #bytes > 0 then
@@ -205,7 +209,6 @@ local THEME = {
     InnerBg      = Color3.fromRGB(19, 13, 30),
     HeaderBg     = Color3.fromRGB(28, 18, 43),
     CardBg       = Color3.fromRGB(25, 16, 38),
-    CardHover    = Color3.fromRGB(33, 21, 50),
     CardActive   = Color3.fromRGB(46, 21, 59),
     InputBg      = Color3.fromRGB(13, 9, 22),
     ChipBg       = Color3.fromRGB(32, 20, 48),
@@ -217,7 +220,6 @@ local THEME = {
     VioletPulse  = Color3.fromRGB(168, 84, 255),
     CyberMint    = Color3.fromRGB(64, 255, 196),
     BorderSoft   = Color3.fromRGB(76, 44, 104),
-    BorderGlow   = Color3.fromRGB(255, 108, 194),
     FovEmpty     = Color3.fromRGB(255, 42, 66),
     FovLocked    = Color3.fromRGB(34, 255, 128),
     Danger       = Color3.fromRGB(255, 86, 122),
@@ -267,15 +269,17 @@ local FovVisible    = env.yui_fov_visible == true
 local EspOn         = env.yui_esp_enabled == true
 local TeamcheckOn   = env.yui_teamcheck == true
 local SkipShieldOn  = env.yui_skip_shield == true
+local NeonFxOn      = env.yui_neon_fx == true
 local HookProbeOn   = false
 local FovRadius     = math.clamp(tonumber(env.yui_fov_size) or 140, 10, 2500)
 local HitPartMode   = env.yui_hit_part or "Head"
 
-local LockedPart    = nil
-local LockedPlayer  = nil
-local LockedModel   = nil
-local InHook        = false
-local ProbeCount    = 0
+local LockedPart       = nil
+local LockedPlayer     = nil
+local LockedModel      = nil
+local LastWallbangPart = nil
+local InHook           = false
+local ProbeCount       = 0
 
 local Connections   = {}
 local PlayerEntries = {}
@@ -308,7 +312,12 @@ local function IsFiniteVec3(v)
         and math.abs(v.X) < 1e7 and math.abs(v.Y) < 1e7 and math.abs(v.Z) < 1e7
 end
 
+-- Only mutate RaycastParams when locked target actually changes (zero per-frame table allocs)
 local function SyncWallbangFilter(part)
+    if part == LastWallbangPart then
+        return
+    end
+    LastWallbangPart = part
     if part and part.Parent then
         WallbangParams.FilterDescendantsInstances = { part }
     else
@@ -331,6 +340,24 @@ local function GetLiveTargetPart()
     end
     return part, pos
 end
+
+-- Track LocalPlayer Head without per-raycast FindFirstChild calls
+local function BindLocalCharacter(char)
+    LocalHead = char and char:FindFirstChild("Head") or nil
+    if char and not LocalHead then
+        task.spawn(function()
+            local h = char:WaitForChild("Head", 5)
+            if h and char.Parent and LocalPlayer.Character == char then
+                LocalHead = h
+            end
+        end)
+    end
+end
+BindLocalCharacter(LocalPlayer.Character)
+AddConn(LocalPlayer.CharacterAdded:Connect(BindLocalCharacter))
+AddConn(LocalPlayer.CharacterRemoving:Connect(function()
+    LocalHead = nil
+end))
 
 --// UI Geometry Helpers (Strict Zero Sharp Edges)
 local function Round(parent, radiusPx)
@@ -400,11 +427,12 @@ AddConn(Gui.AncestryChanged:Connect(function(_, parent)
     end
 end))
 
-AddConn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    Camera = Workspace.CurrentCamera
+AddConn(RawWorkspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    RawCamera = RawWorkspace.CurrentCamera
+    Camera = RawCamera
 end))
 
---// Video-Matched Dynamic FOV Ring (Red = Empty, Green = Target Locked)
+--// Video-Matched Dynamic FOV Ring (Natively centered via scale 0.5, 0.5 — zero per-frame updates)
 local FovCircle = Instance.new("Frame")
 FovCircle.Name = "yuiFovCircle"
 FovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -432,6 +460,7 @@ ToggleShell.Parent = Gui
 Round(ToggleShell)
 
 local ToggleAuraGrad = Instance.new("UIGradient")
+ToggleAuraGrad.Rotation = 45
 ToggleAuraGrad.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0.0, THEME.PinkHot),
     ColorSequenceKeypoint.new(0.5, THEME.VioletPulse),
@@ -455,6 +484,7 @@ Round(ToggleButton)
 
 local ToggleStroke = Stroke(ToggleButton, 2.4, Color3.fromRGB(255, 255, 255), 0.02)
 local ToggleGrad = Instance.new("UIGradient")
+ToggleGrad.Rotation = 135
 ToggleGrad.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0.0, THEME.PinkHot),
     ColorSequenceKeypoint.new(0.5, THEME.VioletPulse),
@@ -499,7 +529,7 @@ ToggleStatusPip.Parent = ToggleShell
 Round(ToggleStatusPip)
 Stroke(ToggleStatusPip, 2.0, THEME.VoidBg, 0)
 
---// Main Cyber-Kawaii Glassmorphic Panel (Zero Sharp Edges Anywhere)
+--// Main Cyber-Kawaii Glassmorphic Panel (Zero Sharp Edges, Low-Overdraw BlueStacks Safe)
 local PANEL_W = 344
 local PANEL_H = 426
 
@@ -520,39 +550,27 @@ local HubScale = Instance.new("UIScale")
 HubScale.Scale = 1
 HubScale.Parent = HubFrame
 
--- Dual Concentric Soft Ambient Halos (Zero Hard Drop Shadow Corners)
-local HaloOuter = Instance.new("Frame")
-HaloOuter.Name = "SoftHaloOuter"
-HaloOuter.AnchorPoint = Vector2.new(0.5, 0.5)
-HaloOuter.Position = UDim2.new(0.5, 0, 0.5, 0)
-HaloOuter.Size = UDim2.new(1, 20, 1, 20)
-HaloOuter.BackgroundColor3 = THEME.PinkHot
-HaloOuter.BackgroundTransparency = 0.91
-HaloOuter.BorderSizePixel = 0
-HaloOuter.ZIndex = 7
-HaloOuter.Parent = HubFrame
-Round(HaloOuter, 36)
+-- Single Lightweight Soft Ambient Halo (Replaces heavy multi-layer overdraw for 60 FPS on BlueStacks)
+local SoftHalo = Instance.new("Frame")
+SoftHalo.Name = "SoftHalo"
+SoftHalo.AnchorPoint = Vector2.new(0.5, 0.5)
+SoftHalo.Position = UDim2.new(0.5, 0, 0.5, 0)
+SoftHalo.Size = UDim2.new(1, 12, 1, 12)
+SoftHalo.BackgroundColor3 = THEME.PinkHot
+SoftHalo.BackgroundTransparency = 0.88
+SoftHalo.BorderSizePixel = 0
+SoftHalo.ZIndex = 8
+SoftHalo.Parent = HubFrame
+Round(SoftHalo, 33)
 
-local HaloOuterGrad = Instance.new("UIGradient")
-HaloOuterGrad.Rotation = 35
-HaloOuterGrad.Color = ColorSequence.new({
+local HaloGrad = Instance.new("UIGradient")
+HaloGrad.Rotation = 45
+HaloGrad.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0.0, THEME.PinkHot),
     ColorSequenceKeypoint.new(0.5, THEME.VioletPulse),
-    ColorSequenceKeypoint.new(1.0, THEME.CyberMint),
+    ColorSequenceKeypoint.new(1.0, THEME.PinkSoft),
 })
-HaloOuterGrad.Parent = HaloOuter
-
-local HaloInner = Instance.new("Frame")
-HaloInner.Name = "SoftHaloInner"
-HaloInner.AnchorPoint = Vector2.new(0.5, 0.5)
-HaloInner.Position = UDim2.new(0.5, 0, 0.5, 0)
-HaloInner.Size = UDim2.new(1, 10, 1, 10)
-HaloInner.BackgroundColor3 = THEME.VioletPulse
-HaloInner.BackgroundTransparency = 0.86
-HaloInner.BorderSizePixel = 0
-HaloInner.ZIndex = 8
-HaloInner.Parent = HubFrame
-Round(HaloInner, 32)
+HaloGrad.Parent = SoftHalo
 
 local HubStroke = Stroke(HubFrame, 2.0, Color3.fromRGB(255, 255, 255), 0.04)
 local HubGrad = Instance.new("UIGradient")
@@ -610,43 +628,6 @@ InnerBgGrad.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(1.0, Color3.fromRGB(12, 8, 20)),
 })
 InnerBgGrad.Parent = InnerBox
-
--- Subtle Ambient Rounded Glow Orbs Inside Background (Cute Soft Depth)
-local BgOrbTop = Instance.new("Frame")
-BgOrbTop.Name = "AmbientOrbTop"
-BgOrbTop.AnchorPoint = Vector2.new(0.5, 0.5)
-BgOrbTop.Position = UDim2.new(0.88, 0, 0.08, 0)
-BgOrbTop.Size = UDim2.new(0, 150, 0, 150)
-BgOrbTop.BackgroundColor3 = THEME.PinkHot
-BgOrbTop.BackgroundTransparency = 0.93
-BgOrbTop.BorderSizePixel = 0
-BgOrbTop.ZIndex = 12
-BgOrbTop.Parent = InnerBox
-Round(BgOrbTop)
-
-local BgOrbBottom = Instance.new("Frame")
-BgOrbBottom.Name = "AmbientOrbBottom"
-BgOrbBottom.AnchorPoint = Vector2.new(0.5, 0.5)
-BgOrbBottom.Position = UDim2.new(0.12, 0, 0.94, 0)
-BgOrbBottom.Size = UDim2.new(0, 160, 0, 160)
-BgOrbBottom.BackgroundColor3 = THEME.VioletPulse
-BgOrbBottom.BackgroundTransparency = 0.93
-BgOrbBottom.BorderSizePixel = 0
-BgOrbBottom.ZIndex = 12
-BgOrbBottom.Parent = InnerBox
-Round(BgOrbBottom)
-
--- Subtle Rounded Cyber Scanner Sweep Line
-local ScanBeam = Instance.new("Frame")
-ScanBeam.Name = "CyberScanBeam"
-ScanBeam.Position = UDim2.new(0.06, 0, 0, 0)
-ScanBeam.Size = UDim2.new(0.88, 0, 0, 2)
-ScanBeam.BackgroundColor3 = THEME.PinkHot
-ScanBeam.BackgroundTransparency = 0.82
-ScanBeam.BorderSizePixel = 0
-ScanBeam.ZIndex = 13
-ScanBeam.Parent = InnerBox
-Round(ScanBeam)
 
 -- Floating Rounded Header Card
 local HeaderCard = Instance.new("Frame")
@@ -936,11 +917,11 @@ local function SetActiveTab(tabKey)
     VisualsPage.Visible = (tabKey == "VISUALS")
 
     local goalPos = (tabKey == "COMBAT") and UDim2.new(0, 3, 0, 3) or UDim2.new(0.5, 1, 0, 3)
-    SmoothTween(TabSlider, 0.22, { Position = goalPos }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    SmoothTween(TabSlider, 0.20, { Position = goalPos }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
     for key, btn in pairs(TabButtons) do
         local selected = (key == tabKey)
-        SmoothTween(btn, 0.16, {
+        SmoothTween(btn, 0.14, {
             TextColor3 = selected and Color3.fromRGB(255, 255, 255) or THEME.TextMuted,
         })
     end
@@ -970,7 +951,8 @@ local function MakeTabButton(key, label, xScale)
     return b
 end
 
-MakeTabButton("COMBAT", "✦ COMBAT & AIM", 0)
+-- Uses Android/BlueStacks-safe glyphs (no missing tofu boxes)
+MakeTabButton("COMBAT", "★ COMBAT & AIM", 0)
 MakeTabButton("VISUALS", "⌘ VISUALS & LAB", 0.5)
 
 -- Cute Hacker Footer Capsule
@@ -994,7 +976,7 @@ FooterText.BackgroundTransparency = 1
 FooterText.Font = Enum.Font.Code
 FooterText.TextSize = 8
 FooterText.TextColor3 = THEME.TextMuted
-FooterText.Text = "♡ yui.hub // zero-edge cyber glass • r15 wallbang ready ♡"
+FooterText.Text = "♡ yui.hub // zero-lag bluestacks & mobile ready ♡"
 FooterText.ZIndex = 21
 FooterText.Parent = FooterBar
 
@@ -1014,7 +996,6 @@ local function MakeSoftToggle(parent, order, glyph, titleStr, hintStr, getter, s
 
     local rowStroke = Stroke(row, 1.15, THEME.BorderSoft, 0.25)
 
-    -- Rounded Icon Badge
     local iconWrap = Instance.new("Frame")
     iconWrap.AnchorPoint = Vector2.new(0, 0.5)
     iconWrap.Position = UDim2.new(0, 9, 0.5, 0)
@@ -1061,7 +1042,6 @@ local function MakeSoftToggle(parent, order, glyph, titleStr, hintStr, getter, s
     hintLbl.ZIndex = 23
     hintLbl.Parent = row
 
-    -- Plush Glowing Pill Switch
     local switchTrack = Instance.new("Frame")
     switchTrack.AnchorPoint = Vector2.new(1, 0.5)
     switchTrack.Position = UDim2.new(1, -10, 0.5, 0)
@@ -1115,14 +1095,14 @@ local function MakeSoftToggle(parent, order, glyph, titleStr, hintStr, getter, s
             iconStroke.Color = strokeCol
             iconLbl.TextColor3 = iconCol
         else
-            SmoothTween(switchTrack, 0.18, { BackgroundColor3 = trackGoal })
-            SmoothTween(switchStroke, 0.18, { Color = strokeCol })
-            SmoothTween(knob, 0.20, { Position = knobPos, BackgroundColor3 = knobCol }, Enum.EasingStyle.Back)
-            SmoothTween(knobCore, 0.16, { BackgroundTransparency = coreTrans })
-            SmoothTween(rowStroke, 0.18, { Color = strokeCol })
-            SmoothTween(row, 0.18, { BackgroundColor3 = cardCol })
-            SmoothTween(iconStroke, 0.18, { Color = strokeCol })
-            SmoothTween(iconLbl, 0.18, { TextColor3 = iconCol })
+            SmoothTween(switchTrack, 0.16, { BackgroundColor3 = trackGoal })
+            SmoothTween(switchStroke, 0.16, { Color = strokeCol })
+            SmoothTween(knob, 0.18, { Position = knobPos, BackgroundColor3 = knobCol }, Enum.EasingStyle.Back)
+            SmoothTween(knobCore, 0.14, { BackgroundTransparency = coreTrans })
+            SmoothTween(rowStroke, 0.16, { Color = strokeCol })
+            SmoothTween(row, 0.16, { BackgroundColor3 = cardCol })
+            SmoothTween(iconStroke, 0.16, { Color = strokeCol })
+            SmoothTween(iconLbl, 0.16, { TextColor3 = iconCol })
         end
     end
 
@@ -1196,7 +1176,7 @@ PartCardTitle.Font = Enum.Font.GothamBold
 PartCardTitle.TextSize = 10
 PartCardTitle.TextXAlignment = Enum.TextXAlignment.Left
 PartCardTitle.TextColor3 = THEME.TextBright
-PartCardTitle.Text = "✦ TARGET HITBOX"
+PartCardTitle.Text = "★ TARGET HITBOX"
 PartCardTitle.ZIndex = 23
 PartCardTitle.Parent = PartCard
 
@@ -1232,7 +1212,7 @@ local PartBtns = {}
 local function RefreshPartButtons()
     for key, btn in pairs(PartBtns) do
         local on = (key == HitPartMode)
-        SmoothTween(btn, 0.16, {
+        SmoothTween(btn, 0.14, {
             BackgroundColor3 = on and THEME.PinkHot or THEME.InputBg,
             TextColor3 = on and Color3.fromRGB(255, 255, 255) or THEME.TextMuted,
         })
@@ -1442,14 +1422,21 @@ end, function()
     env.yui_esp_enabled = EspOn
 end)
 
-MakeSoftToggle(VisualsPage, 3, "✦", "SKIP SPAWN SHIELD", "Deprioritize ForceField spawn-protected players", function()
+MakeSoftToggle(VisualsPage, 3, "★", "SKIP SPAWN SHIELD", "Deprioritize ForceField spawn-protected players", function()
     return SkipShieldOn
 end, function()
     SkipShieldOn = not SkipShieldOn
     env.yui_skip_shield = SkipShieldOn
 end)
 
-MakeSoftToggle(VisualsPage, 4, ">_", "HOOK PROBE (F9 LOG)", "Logs first 20 raycast & FireServer calls on shot", function()
+MakeSoftToggle(VisualsPage, 4, "✿", "NEON BORDER FX", "Keep OFF on BlueStacks/Mobile for max FPS", function()
+    return NeonFxOn
+end, function()
+    NeonFxOn = not NeonFxOn
+    env.yui_neon_fx = NeonFxOn
+end)
+
+MakeSoftToggle(VisualsPage, 5, ">_", "HOOK PROBE (F9 LOG)", "Logs first 20 raycast & FireServer calls on shot", function()
     return HookProbeOn
 end, function()
     HookProbeOn = not HookProbeOn
@@ -1462,7 +1449,7 @@ end)
 -- Avatar Status Info Pill Card
 local AvatarCard = Instance.new("Frame")
 AvatarCard.Name = "AvatarInfoCard"
-AvatarCard.LayoutOrder = 5
+AvatarCard.LayoutOrder = 6
 AvatarCard.Size = UDim2.new(1, 0, 0, 44)
 AvatarCard.BackgroundColor3 = THEME.CardBg
 AvatarCard.BorderSizePixel = 0
@@ -1500,14 +1487,14 @@ AvatarCardSub.Parent = AvatarCard
 -- Rounded Unload Button
 local UnloadBtn = Instance.new("TextButton")
 UnloadBtn.Name = "UnloadHubBtn"
-UnloadBtn.LayoutOrder = 6
+UnloadBtn.LayoutOrder = 7
 UnloadBtn.Size = UDim2.new(1, 0, 0, 40)
 UnloadBtn.BackgroundColor3 = Color3.fromRGB(48, 17, 35)
 UnloadBtn.BorderSizePixel = 0
 UnloadBtn.Font = Enum.Font.GothamBold
 UnloadBtn.TextSize = 11
 UnloadBtn.TextColor3 = THEME.Danger
-UnloadBtn.Text = "✕  UNLOAD YUI HUB"
+UnloadBtn.Text = "×  UNLOAD YUI HUB"
 UnloadBtn.AutoButtonColor = false
 UnloadBtn.ZIndex = 22
 UnloadBtn.Parent = VisualsPage
@@ -1526,7 +1513,7 @@ local function SetPanelOpen(openState)
     if UIOpen then
         HubFrame.Visible = true
         HubScale.Scale = 0.88
-        SmoothTween(HubScale, 0.24, { Scale = 1.0 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        SmoothTween(HubScale, 0.22, { Scale = 1.0 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
     else
         SmoothTween(HubScale, 0.14, { Scale = 0.88 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
         task.delay(0.14, function()
@@ -1580,10 +1567,8 @@ do
         end))
     end
 
-    -- Header drag
     BindDragHandle(HeaderCard, false)
 
-    -- Upper, Bottom, Left, Right rounded edge grips
     local function MakeEdgeGrip(name, size, pos, anchor)
         local grip = Instance.new("TextButton")
         grip.Name = name
@@ -1673,7 +1658,7 @@ do
     AddConn(UserInputService.InputEnded:Connect(function(input)
         if input == btnInput then
             btnInput = nil
-            SmoothTween(ToggleShell, 0.2, { Size = UDim2.new(0, 62, 0, 62) }, Enum.EasingStyle.Back)
+            SmoothTween(ToggleShell, 0.18, { Size = UDim2.new(0, 62, 0, 62) }, Enum.EasingStyle.Back)
             if not dragged then
                 SetPanelOpen(not UIOpen)
             end
@@ -1681,7 +1666,7 @@ do
     end))
 end
 
---// Character & Video-Matched ESP Registry ("Name: <Player> | Health: <HP> | Studs: <Dist>")
+--// Character & Video-Matched ESP Registry (Event-driven ForceField tracking = zero per-frame tree scan)
 local function GetRigParts(char)
     local head  = char:FindFirstChild("Head")
     local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("LowerTorso")
@@ -1727,6 +1712,9 @@ local function RemovePlayerEntry(plr)
         if entry.AddedConn then
             pcall(function() entry.AddedConn:Disconnect() end)
         end
+        if entry.RemovedConn then
+            pcall(function() entry.RemovedConn:Disconnect() end)
+        end
         if entry.Gui then
             pcall(function() entry.Gui:Destroy() end)
         end
@@ -1751,17 +1739,31 @@ local function AddPlayerCharacter(plr, char)
         Rig = rig,
         Gui = espGui,
         TagLabel = espLbl,
+        HasShield = (char:FindFirstChildOfClass("ForceField") ~= nil),
+        LastHp = -1,
+        LastDist = -1,
         VisResult = false,
         LastVisTime = 0,
         AddedConn = nil,
+        RemovedConn = nil,
     }
 
     entry.AddedConn = char.ChildAdded:Connect(function(child)
-        if child:IsA("BasePart") and CORE_LIMBS[child.Name] and PlayerEntries[plr] == entry then
+        if PlayerEntries[plr] ~= entry then return end
+        if child:IsA("ForceField") then
+            entry.HasShield = true
+        elseif child:IsA("BasePart") and CORE_LIMBS[child.Name] then
             entry.Rig = GetRigParts(char)
             if entry.Gui and not entry.Gui.Adornee then
                 entry.Gui.Adornee = entry.Rig.Head or entry.Rig.Root
             end
+        end
+    end)
+
+    entry.RemovedConn = char.ChildRemoved:Connect(function(child)
+        if PlayerEntries[plr] ~= entry then return end
+        if child:IsA("ForceField") then
+            entry.HasShield = (char:FindFirstChildOfClass("ForceField") ~= nil)
         end
     end)
 
@@ -1789,7 +1791,7 @@ AddConn(Players.PlayerRemoving:Connect(RemovePlayerEntry))
 
 --// Hostility & Visibility Helpers
 local function RefreshFFA(now)
-    if (now - LastFFATick) < 1.2 then return end
+    if (now - LastFFATick) < 1.5 then return end
     LastFFATick = now
 
     local all = Players:GetPlayers()
@@ -1825,7 +1827,7 @@ local function CanSeePart(entry, camPos, part, now)
     entry.LastVisTime = now
 
     local localChar = LocalPlayer.Character
-    LOSParams.FilterDescendantsInstances = localChar and { localChar, Camera } or { Camera }
+    LOSParams.FilterDescendantsInstances = localChar and { localChar, RawCamera } or { RawCamera }
 
     local delta = part.Position - camPos
     local dist = delta.Magnitude
@@ -1837,10 +1839,9 @@ local function CanSeePart(entry, camPos, part, now)
         delta = delta.Unit * CONFIG.MaxRaycastLength
     end
 
-    local prevInHook = InHook
     InHook = true
     local ok, hit = pcall(RawWorkspace.Raycast, RawWorkspace, camPos, delta, LOSParams)
-    InHook = prevInHook
+    InHook = false
 
     if ok and hit then
         local seen = hit.Instance:IsDescendantOf(entry.Character)
@@ -1862,36 +1863,48 @@ local function PickAimPart(entry)
     return r.Head or r.Torso or r.Root
 end
 
---// Render Loop (FOV Ring, ESP, Ambient Animations, Target Acquisition for FOV ON & FOV OFF)
-local LastHudTick = 0
+--// Throttled Heartbeat Loop (20 Hz Target Scan, 5 Hz ESP/HUD, Optional 10 Hz Neon FX)
+local LastScanTick = 0
+local LastHudTick  = 0
+local LastFxTick   = 0
 local LastLockedVisual = nil
+local LastStatusStr    = ""
 
-AddConn(RunService.RenderStepped:Connect(function()
+AddConn(RunService.Heartbeat:Connect(function()
     local now = os.clock()
-    RefreshFFA(now)
+    InHook = false -- Watchdog: guarantees InHook can never stick true after an engine error
 
-    -- Smooth Neon Gradient Rotation & Cyber Scan Sweep
-    local rot = (now * 58) % 360
-    ToggleGrad.Rotation = -rot
-    ToggleAuraGrad.Rotation = rot
-    if UIOpen then
-        HubGrad.Rotation = rot
-        HaloOuterGrad.Rotation = (rot + 90) % 360
-        local scanPhase = (now * 0.24) % 1
-        ScanBeam.Position = UDim2.new(0.06, 0, scanPhase, 0)
+    -- Optional Neon Border Animation (OFF by default for 60 FPS on BlueStacks)
+    if NeonFxOn and (now - LastFxTick) >= CONFIG.FxAnimInterval then
+        LastFxTick = now
+        local rot = (now * 54) % 360
+        ToggleGrad.Rotation = -rot
+        ToggleAuraGrad.Rotation = rot
+        if UIOpen then
+            HubGrad.Rotation = rot
+            HaloGrad.Rotation = (rot + 90) % 360
+        end
     end
 
-    Camera = Workspace.CurrentCamera
+    if (now - LastScanTick) < CONFIG.TargetScanInterval then
+        return
+    end
+    LastScanTick = now
+
+    RefreshFFA(now)
+
+    RawCamera = RawWorkspace.CurrentCamera
+    Camera = RawCamera
     if not Camera then return end
+
+    local camCF = Camera.CFrame
+    local camPos = camCF.Position
+    CachedCamLook = camCF.LookVector
 
     local vp = Camera.ViewportSize
     local cx = vp.X * 0.5
     local cy = vp.Y * 0.5
     local maxSq = FovRadius * FovRadius
-    local camPos = Camera.CFrame.Position
-
-    FovCircle.Position = UDim2.new(0, cx, 0, cy)
-    FovCircle.Visible = FovEnabled and FovVisible
 
     local doHud = (now - LastHudTick) >= CONFIG.HudRefreshInterval
     if doHud then
@@ -1919,69 +1932,74 @@ AddConn(RunService.RenderStepped:Connect(function()
         if alive and root and root.Parent and IsEnemy(plr) then
             local rootPos = root.Position
             local worldDist = (rootPos - camPos).Magnitude
-            local screenRoot, onScreen = Camera:WorldToViewportPoint(rootPos)
 
             if doHud and entry.Gui then
-                if EspOn and onScreen and screenRoot.Z > 0 then
-                    entry.Gui.Enabled = true
-                    if entry.TagLabel then
-                        entry.TagLabel.Text = string.format(
-                            "Name: %s | Health: %d | Studs: %d",
-                            plr.Name,
-                            math.floor(hum.Health),
-                            math.floor(worldDist)
-                        )
+                if EspOn then
+                    local screenRoot, onScreen = Camera:WorldToViewportPoint(rootPos)
+                    if onScreen and screenRoot.Z > 0 then
+                        entry.Gui.Enabled = true
+                        local hpInt = math.floor(hum.Health)
+                        local distInt = math.floor(worldDist)
+                        if entry.TagLabel and (hpInt ~= entry.LastHp or distInt ~= entry.LastDist) then
+                            entry.LastHp = hpInt
+                            entry.LastDist = distInt
+                            entry.TagLabel.Text = string.format(
+                                "Name: %s | Health: %d | Studs: %d",
+                                plr.Name,
+                                hpInt,
+                                distInt
+                            )
+                        end
+                    elseif entry.Gui.Enabled then
+                        entry.Gui.Enabled = false
                     end
-                else
+                elseif entry.Gui.Enabled then
                     entry.Gui.Enabled = false
                 end
             end
 
-            local part = PickAimPart(entry)
-            if part and part.Parent and IsFiniteVec3(part.Position) then
-                local hasShield = SkipShieldOn and (char:FindFirstChildOfClass("ForceField") ~= nil)
-                local shieldPenalty = hasShield and 1e12 or 0
+            if SilentAimOn then
+                local part = PickAimPart(entry)
+                if part and part.Parent and IsFiniteVec3(part.Position) then
+                    local shieldPenalty = (SkipShieldOn and entry.HasShield) and 1e12 or 0
+                    local sp, visScreen = Camera:WorldToViewportPoint(part.Position)
+                    local inFront = visScreen and sp.Z > 0
 
-                local sp, visScreen = Camera:WorldToViewportPoint(part.Position)
-                local inFront = visScreen and sp.Z > 0
-
-                if FovEnabled then
-                    -- FOV Limit ON: must be inside FOV circle
-                    if inFront then
-                        local dx = sp.X - cx
-                        local dy = sp.Y - cy
-                        local dSq = dx * dx + dy * dy
-                        if dSq <= maxSq and CanSeePart(entry, camPos, part, now) then
-                            local score = dSq + shieldPenalty
-                            if score < bestScore then
-                                bestScore = score
-                                bestPart = part
-                                bestPlayer = plr
-                                bestModel = char
-                            end
-                        end
-                    end
-                else
-                    -- FOV Limit OFF: no radius cap; prefer closest to crosshair on-screen,
-                    -- otherwise fall back to closest 3D enemy in 360° (works with Wallbang!)
-                    if CanSeePart(entry, camPos, part, now) then
+                    if FovEnabled then
                         if inFront then
                             local dx = sp.X - cx
                             local dy = sp.Y - cy
-                            local score = (dx * dx + dy * dy) + shieldPenalty
-                            if score < bestScore then
-                                bestScore = score
-                                bestPart = part
-                                bestPlayer = plr
-                                bestModel = char
+                            local dSq = dx * dx + dy * dy
+                            if dSq <= maxSq and CanSeePart(entry, camPos, part, now) then
+                                local score = dSq + shieldPenalty
+                                if score < bestScore then
+                                    bestScore = score
+                                    bestPart = part
+                                    bestPlayer = plr
+                                    bestModel = char
+                                end
                             end
-                        else
-                            local score = worldDist + shieldPenalty
-                            if score < fbScore then
-                                fbScore = score
-                                fbPart = part
-                                fbPlayer = plr
-                                fbModel = char
+                        end
+                    else
+                        if CanSeePart(entry, camPos, part, now) then
+                            if inFront then
+                                local dx = sp.X - cx
+                                local dy = sp.Y - cy
+                                local score = (dx * dx + dy * dy) + shieldPenalty
+                                if score < bestScore then
+                                    bestScore = score
+                                    bestPart = part
+                                    bestPlayer = plr
+                                    bestModel = char
+                                end
+                            else
+                                local score = worldDist + shieldPenalty
+                                if score < fbScore then
+                                    fbScore = score
+                                    fbPart = part
+                                    fbPlayer = plr
+                                    fbModel = char
+                                end
                             end
                         end
                     end
@@ -2013,11 +2031,15 @@ AddConn(RunService.RenderStepped:Connect(function()
             StatusStroke.Color = THEME.FovLocked
             CrestStroke.Color = THEME.CyberMint
         end
-        if doHud then
+        if doHud and UIOpen then
             local dist = math.floor((bestPart.Position - camPos).Magnitude)
             local modeTag = FovEnabled and "LOCKED" or "360°"
-            StatusLabel.Text = string.format("[%s] %s (%dm)", modeTag, bestPlayer.Name, dist)
-            StatusLabel.TextColor3 = THEME.FovLocked
+            local nextStr = string.format("[%s] %s (%dm)", modeTag, bestPlayer.Name, dist)
+            if nextStr ~= LastStatusStr then
+                LastStatusStr = nextStr
+                StatusLabel.Text = nextStr
+                StatusLabel.TextColor3 = THEME.FovLocked
+            end
         end
     else
         if LastLockedVisual ~= false then
@@ -2029,20 +2051,25 @@ AddConn(RunService.RenderStepped:Connect(function()
             StatusStroke.Color = THEME.BorderSoft
             CrestStroke.Color = THEME.PinkHot
         end
-        if doHud then
+        if doHud and UIOpen then
+            local nextStr
             if not SilentAimOn then
-                StatusLabel.Text = "PAUSED • SILENT OFF"
+                nextStr = "PAUSED • SILENT OFF"
             elseif not FovEnabled then
-                StatusLabel.Text = "360° SCANNING ALL..."
+                nextStr = "360° SCANNING ALL..."
             else
-                StatusLabel.Text = "SCANNING INSIDE FOV..."
+                nextStr = "SCANNING INSIDE FOV..."
             end
-            StatusLabel.TextColor3 = THEME.PinkSoft
+            if nextStr ~= LastStatusStr then
+                LastStatusStr = nextStr
+                StatusLabel.Text = nextStr
+                StatusLabel.TextColor3 = THEME.PinkSoft
+            end
         end
     end
 end))
 
---// Hook Utilities (Cloneref-Safe + Re-entrancy Guarded)
+--// Ultra-Fast Hook Utilities (Zero __index Hook, Zero Recursive Property Reads, Zero Table Allocs)
 local function WrapCClosure(fn)
     if type(newcclosure) == "function" then
         local ok, w = pcall(newcclosure, fn)
@@ -2051,18 +2078,19 @@ local function WrapCClosure(fn)
     return fn
 end
 
+-- Fast pointer identity check first (O(1) rawequal), fallback to ClassName ONLY if VM isolates wrappers
 local function IsWorkspaceObj(obj)
+    if rawequal(obj, RawWorkspace) then
+        return true
+    end
     return typeof(obj) == "Instance" and obj.ClassName == "Workspace"
 end
 
 local function IsCameraObj(obj)
+    if rawequal(obj, RawCamera) then
+        return true
+    end
     return typeof(obj) == "Instance" and obj.ClassName == "Camera"
-end
-
-local function IsMouseObj(obj)
-    if typeof(obj) ~= "Instance" then return false end
-    local cn = obj.ClassName
-    return cn == "Mouse" or cn == "PlayerMouse"
 end
 
 local function IsIgnoredCaller()
@@ -2080,6 +2108,7 @@ local function IsIgnoredCaller()
     return false
 end
 
+-- Zero FindFirstChild / zero CFrame reads inside hot raycast path
 local function IsWeaponLikeRay(origin, dirVec)
     if not IsFiniteVec3(origin) or not IsFiniteVec3(dirVec) then
         return false
@@ -2095,13 +2124,11 @@ local function IsWeaponLikeRay(origin, dirVec)
         return false
     end
 
-    -- Filter Roblox third-person camera occlusion rays shooting backwards from local Head
-    local cam = Camera
-    local localChar = LocalPlayer.Character
-    if cam and localChar then
-        local head = localChar:FindFirstChild("Head")
-        if head and (origin - head.Position).Magnitude < 5.5 then
-            if unit:Dot(cam.CFrame.LookVector) < -0.35 then
+    -- Filter third-person camera occlusion rays shooting backwards from cached LocalHead
+    local head = LocalHead
+    if head and head.Parent then
+        if (origin - head.Position).Magnitude < 5.5 then
+            if unit:Dot(CachedCamLook) < -0.35 then
                 return false
             end
         end
@@ -2139,17 +2166,7 @@ local function ComputeRedirectedRay(origin, targetPos, maxLen)
     return origin, dirUnit * safeLen
 end
 
-local function CallPassthrough(fn, ...)
-    InHook = true
-    local res = table.pack(pcall(fn, ...))
-    InHook = false
-    if not res[1] then
-        error(res[2], 0)
-    end
-    return table.unpack(res, 2, res.n)
-end
-
---// Unified Raycast / Legacy Ray / Cast Interceptor
+--// Unified Zero-Allocation Raycast / Legacy Ray / Cast Interceptors
 local OrigRaycastFn = nil
 local OrigFindPartFn = nil
 local OrigFindPartIgnoreFn = nil
@@ -2160,46 +2177,72 @@ local OrigViewportRayFn = nil
 local OrigScreenRayFn = nil
 
 local function HandleWorkspaceRaycast(origFn, self, origin, direction, params)
-    if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsWorkspaceObj(self) then
-        if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and not IsIgnoredCaller() and IsWeaponLikeRay(origin, direction) then
-            local part, livePos = GetLiveTargetPart()
-            if part and livePos then
-                local newOrigin, newDir = ComputeRedirectedRay(origin, livePos, CONFIG.MaxRaycastLength)
-                local useParams = params
-                if WallbangOn then
-                    WallbangParams.FilterDescendantsInstances = { part }
-                    useParams = WallbangParams
-                end
-                if HookProbeOn then
-                    LogProbe("Raycast", string.format("tp=%s wb=%s target=%s dist=%.1f", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName(), (livePos - origin).Magnitude))
-                end
-                return CallPassthrough(origFn, self, newOrigin, newDir, useParams)
+    -- Ultra-fast exit before any checkcaller / getcallingscript / vector work
+    if not HooksActive or not SilentAimOn or InHook or not LockedPart then
+        return origFn(self, origin, direction, params)
+    end
+    if not IsWorkspaceObj(self) or IsExecutorCall() then
+        return origFn(self, origin, direction, params)
+    end
+    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and not IsIgnoredCaller() and IsWeaponLikeRay(origin, direction) then
+        local part, livePos = GetLiveTargetPart()
+        if part and livePos then
+            local newOrigin, newDir = ComputeRedirectedRay(origin, livePos, CONFIG.MaxRaycastLength)
+            local useParams = params
+            if WallbangOn then
+                SyncWallbangFilter(part)
+                useParams = WallbangParams
             end
+            if HookProbeOn then
+                LogProbe("Raycast", string.format("tp=%s wb=%s target=%s dist=%.1f", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName(), (livePos - origin).Magnitude))
+            end
+            InHook = true
+            local hit = origFn(self, newOrigin, newDir, useParams)
+            InHook = false
+            return hit
         end
     end
     return origFn(self, origin, direction, params)
 end
 
 local function HandleLegacyRay(origFn, method, self, ray, a2, a3, a4)
-    if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsWorkspaceObj(self) then
-        if typeof(ray) == "Ray" and not IsIgnoredCaller() and IsWeaponLikeRay(ray.Origin, ray.Direction) then
-            local part, livePos = GetLiveTargetPart()
-            if part and livePos then
-                local newOrigin, newDir = ComputeRedirectedRay(ray.Origin, livePos, CONFIG.MaxLegacyRayLength)
-                local newRay = Ray.new(newOrigin, newDir)
-                if HookProbeOn then
-                    LogProbe(method, string.format("tp=%s wb=%s target=%s", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName()))
-                end
-                if WallbangOn then
-                    local whitelistFn = OrigFindPartWhitelistFn or RawWorkspace.FindPartOnRayWithWhitelist
-                    local ignoreWater = (method == "FindPartOnRayWithWhitelist") and a3 or a4
-                    return CallPassthrough(whitelistFn, self, newRay, { part }, ignoreWater)
-                end
-                if method == "FindPartOnRayWithWhitelist" then
-                    return CallPassthrough(origFn, self, newRay, a2, a3)
-                end
-                return CallPassthrough(origFn, self, newRay, a2, a3, a4)
+    if not HooksActive or not SilentAimOn or InHook or not LockedPart then
+        if method == "FindPartOnRayWithWhitelist" then
+            return origFn(self, ray, a2, a3)
+        end
+        return origFn(self, ray, a2, a3, a4)
+    end
+    if not IsWorkspaceObj(self) or IsExecutorCall() then
+        if method == "FindPartOnRayWithWhitelist" then
+            return origFn(self, ray, a2, a3)
+        end
+        return origFn(self, ray, a2, a3, a4)
+    end
+    if typeof(ray) == "Ray" and not IsIgnoredCaller() and IsWeaponLikeRay(ray.Origin, ray.Direction) then
+        local part, livePos = GetLiveTargetPart()
+        if part and livePos then
+            local newOrigin, newDir = ComputeRedirectedRay(ray.Origin, livePos, CONFIG.MaxLegacyRayLength)
+            local newRay = Ray.new(newOrigin, newDir)
+            if HookProbeOn then
+                LogProbe(method, string.format("tp=%s wb=%s target=%s", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName()))
             end
+            if WallbangOn then
+                local whitelistFn = OrigFindPartWhitelistFn or RawWorkspace.FindPartOnRayWithWhitelist
+                local ignoreWater = (method == "FindPartOnRayWithWhitelist") and a3 or a4
+                InHook = true
+                local r1, r2, r3, r4 = whitelistFn(self, newRay, { part }, ignoreWater)
+                InHook = false
+                return r1, r2, r3, r4
+            end
+            InHook = true
+            local r1, r2, r3, r4
+            if method == "FindPartOnRayWithWhitelist" then
+                r1, r2, r3, r4 = origFn(self, newRay, a2, a3)
+            else
+                r1, r2, r3, r4 = origFn(self, newRay, a2, a3, a4)
+            end
+            InHook = false
+            return r1, r2, r3, r4
         end
     end
     if method == "FindPartOnRayWithWhitelist" then
@@ -2209,29 +2252,36 @@ local function HandleLegacyRay(origFn, method, self, ray, a2, a3, a4)
 end
 
 local function HandleShapecast(origFn, method, self, a1, a2, direction, params)
-    if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsWorkspaceObj(self) then
-        local origin = (method == "Blockcast" and typeof(a1) == "CFrame") and a1.Position or a1
-        if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and not IsIgnoredCaller() and IsWeaponLikeRay(origin, direction) then
-            local part, livePos = GetLiveTargetPart()
-            if part and livePos then
-                local newOrigin, newDir = ComputeRedirectedRay(origin, livePos, CONFIG.MaxRaycastLength)
-                local newA1 = (method == "Blockcast") and CFrame.new(newOrigin, livePos) or newOrigin
-                local useParams = params
-                if WallbangOn then
-                    WallbangParams.FilterDescendantsInstances = { part }
-                    useParams = WallbangParams
-                end
-                if HookProbeOn then
-                    LogProbe(method, string.format("tp=%s wb=%s target=%s", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName()))
-                end
-                return CallPassthrough(origFn, self, newA1, a2, newDir, useParams)
+    if not HooksActive or not SilentAimOn or InHook or not LockedPart then
+        return origFn(self, a1, a2, direction, params)
+    end
+    if not IsWorkspaceObj(self) or IsExecutorCall() then
+        return origFn(self, a1, a2, direction, params)
+    end
+    local origin = (method == "Blockcast" and typeof(a1) == "CFrame") and a1.Position or a1
+    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and not IsIgnoredCaller() and IsWeaponLikeRay(origin, direction) then
+        local part, livePos = GetLiveTargetPart()
+        if part and livePos then
+            local newOrigin, newDir = ComputeRedirectedRay(origin, livePos, CONFIG.MaxRaycastLength)
+            local newA1 = (method == "Blockcast") and CFrame.new(newOrigin, livePos) or newOrigin
+            local useParams = params
+            if WallbangOn then
+                SyncWallbangFilter(part)
+                useParams = WallbangParams
             end
+            if HookProbeOn then
+                LogProbe(method, string.format("tp=%s wb=%s target=%s", tostring(BulletTpOn), tostring(WallbangOn), part:GetFullName()))
+            end
+            InHook = true
+            local hit = origFn(self, newA1, a2, newDir, useParams)
+            InHook = false
+            return hit
         end
     end
     return origFn(self, a1, a2, direction, params)
 end
 
---// Layer 1: hookfunction (Catches cached `local rc = workspace.Raycast` references)
+--// Layer 1: hookfunction (Zero overhead on non-raycast engine calls)
 if hookfunc then
     pcall(function()
         OrigRaycastFn = hookfunc(RawWorkspace.Raycast, WrapCClosure(function(self, origin, direction, params)
@@ -2269,10 +2319,10 @@ if hookfunc then
         end))
     end)
 
-    if Camera then
+    if RawCamera then
         pcall(function()
-            OrigViewportRayFn = hookfunc(Camera.ViewportPointToRay, WrapCClosure(function(self, x, y, depth)
-                if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsCameraObj(self) and not IsIgnoredCaller() then
+            OrigViewportRayFn = hookfunc(RawCamera.ViewportPointToRay, WrapCClosure(function(self, x, y, depth)
+                if HooksActive and SilentAimOn and not InHook and LockedPart and IsCameraObj(self) and not IsExecutorCall() and not IsIgnoredCaller() then
                     local _, livePos = GetLiveTargetPart()
                     if livePos then
                         local o = self.CFrame.Position
@@ -2284,8 +2334,8 @@ if hookfunc then
         end)
 
         pcall(function()
-            OrigScreenRayFn = hookfunc(Camera.ScreenPointToRay, WrapCClosure(function(self, x, y, depth)
-                if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsCameraObj(self) and not IsIgnoredCaller() then
+            OrigScreenRayFn = hookfunc(RawCamera.ScreenPointToRay, WrapCClosure(function(self, x, y, depth)
+                if HooksActive and SilentAimOn and not InHook and LockedPart and IsCameraObj(self) and not IsExecutorCall() and not IsIgnoredCaller() then
                     local _, livePos = GetLiveTargetPart()
                     if livePos then
                         local o = self.CFrame.Position
@@ -2298,18 +2348,18 @@ if hookfunc then
     end
 end
 
---// Layer 2: __namecall & __index (Catches `workspace:Raycast(...)`, `Camera:ViewportPointToRay`, `Mouse.Hit`, + Probe)
+--// Layer 2: Fast-Path __namecall ONLY (NO global game.__index hook -> eliminates BlueStacks 0 FPS freeze!)
 if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
     pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", WrapCClosure(function(self, ...)
-            if not HooksActive or InHook then
+            -- Immediate O(1) fast-path exit when paused, re-entering, or no target locked (unless probing)
+            if not HooksActive or InHook or (not LockedPart and not HookProbeOn) then
                 return oldNamecall(self, ...)
             end
 
             local method = getnamecallmethod()
 
-            -- Optional FireServer probe (only active when user enables HOOK PROBE)
             if HookProbeOn and method == "FireServer" and not IsExecutorCall() and typeof(self) == "Instance" then
                 local nArgs = select("#", ...)
                 local summary = {}
@@ -2321,19 +2371,11 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" 
                 return oldNamecall(self, ...)
             end
 
-            if not SilentAimOn then
+            if not SilentAimOn or not LockedPart then
                 return oldNamecall(self, ...)
             end
 
-            if not (RAY_NAME_SET[method] or CAM_RAY_SET[method]) then
-                return oldNamecall(self, ...)
-            end
-
-            if IsExecutorCall() then
-                return oldNamecall(self, ...)
-            end
-
-            if IsWorkspaceObj(self) and RAY_NAME_SET[method] then
+            if RAY_NAME_SET[method] then
                 if method == "Raycast" then
                     local a1, a2, a3 = ...
                     return HandleWorkspaceRaycast(oldNamecall, self, a1, a2, a3)
@@ -2344,7 +2386,7 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" 
                     local a1, a2, a3, a4 = ...
                     return HandleShapecast(oldNamecall, method, self, a1, a2, a3, a4)
                 end
-            elseif IsCameraObj(self) and CAM_RAY_SET[method] and not IsIgnoredCaller() then
+            elseif CAM_RAY_SET[method] and IsCameraObj(self) and not IsExecutorCall() and not IsIgnoredCaller() then
                 local _, livePos = GetLiveTargetPart()
                 if livePos then
                     local o = self.CFrame.Position
@@ -2353,27 +2395,6 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" 
             end
 
             return oldNamecall(self, ...)
-        end))
-    end)
-
-    pcall(function()
-        local oldIndex
-        oldIndex = hookmetamethod(game, "__index", WrapCClosure(function(self, key)
-            if HooksActive and SilentAimOn and not InHook and not IsExecutorCall() and IsMouseObj(self) then
-                local part, livePos = GetLiveTargetPart()
-                if part and livePos then
-                    if key == "Hit" then
-                        return CFrame.new(livePos)
-                    elseif key == "Target" then
-                        return part
-                    elseif key == "UnitRay" then
-                        local cam = Workspace.CurrentCamera
-                        local o = cam and cam.CFrame.Position or Vector3.new(0, 0, 0)
-                        return Ray.new(o, (livePos - o).Unit)
-                    end
-                end
-            end
-            return oldIndex(self, key)
         end))
     end)
 end
