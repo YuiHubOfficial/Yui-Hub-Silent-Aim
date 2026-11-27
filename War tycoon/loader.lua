@@ -775,6 +775,44 @@ do
             UI.FallbackAvatarText = FallbackLbl
         end
 
+        local lastToggleT = 0
+        local function triggerHubToggle()
+            local now = M.clock()
+            if (now - lastToggleT) < 0.08 then return end
+            lastToggleT = now
+            Core.playMeowSFX()
+            if UI.Main then
+                local vis = not UI.Main.Visible
+                UI.Main.Visible = vis
+                if vis and UI.MainScale then
+                    local baseS = UI.BaseWindowScale or 1
+                    UI.MainScale.Scale = baseS * 0.90
+                    TweenService:Create(UI.MainScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = baseS}):Play()
+                end
+            end
+        end
+
+        local function isBracketToggleKey(input)
+            if input.KeyCode == Enum.KeyCode.LeftBracket then
+                return true
+            end
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                local okS, keyStr = pcall(UIS.GetStringForKeyCode, UIS, input.KeyCode)
+                if okS and (keyStr == "{" or keyStr == "[") then
+                    return true
+                end
+            end
+            return false
+        end
+
+        Core.track(UIS.InputBegan:Connect(function(input)
+            if not (Config.Active and UI.Main and UI.Main.Parent) then return end
+            if UIS:GetFocusedTextBox() ~= nil then return end
+            if isBracketToggleKey(input) then
+                triggerHubToggle()
+            end
+        end))
+
         local dragging, activeInput, dragStartPos, buttonStartPos, moved = false, nil, nil, nil, false
         UI.OpenButton.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -789,7 +827,7 @@ do
             if not dragging then return end
             if input == activeInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
                 local d = Vector2.new(input.Position.X, input.Position.Y) - dragStartPos
-                if d.Magnitude > 6 then
+                if d.Magnitude > 14 then
                     moved = true
                 end
                 if moved then
@@ -807,16 +845,7 @@ do
                 dragging = false
                 activeInput = nil
                 if not moved then
-                    Core.playMeowSFX()
-                    if UI.Main then
-                        local vis = not UI.Main.Visible
-                        UI.Main.Visible = vis
-                        if vis and UI.MainScale then
-                            local baseS = UI.BaseWindowScale or 1
-                            UI.MainScale.Scale = baseS * 0.90
-                            TweenService:Create(UI.MainScale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = baseS}):Play()
-                        end
-                    end
+                    triggerHubToggle()
                 end
             end
         end))
@@ -869,24 +898,26 @@ do
             while Config.Active and myGen == Runtime.Gen and UI.Main and UI.Main.Parent do
                 local vis = UI.Main.Visible
                 local mainVis = vis and not Config.Minimized
-                local waitDt = Config.ScriptZeroLag and (mainVis and 0.12 or 0.45) or (mainVis and 0.055 or (vis and 0.09 or 0.14))
+                local waitDt = Config.ScriptZeroLag and (mainVis and 0.12 or (vis and 0.45 or 0.50)) or (mainVis and 0.055 or (vis and 0.09 or 0.14))
                 t += waitDt
-                local baseRot = (t * 165) % 360
-                if vis then
-                    mainStrokeGrad.Rotation = (baseRot * 0.85) % 360
-                    statusLED.BackgroundTransparency = 0.16 + M.abs(M.sin(t * 2.8)) * 0.48
-                end
-                local activeTab = Runtime.activeTabName
-                local pulseGlow = 0.5 + 0.5 * M.sin(t * 5.0)
-                for i = 1, #Runtime.RGBLightningItems do
-                    local item = Runtime.RGBLightningItems[i]
-                    if item.stroke and item.stroke.Parent then
-                        local isAlways = (item.pageTag == "_ALWAYS")
-                        if isAlways or (mainVis and item.pageTag == activeTab) then
-                            item.grad.Rotation = (baseRot + item.phase) % 360
-                            item.stroke.Transparency = item.isActive
-                                and (item.activeTrans + (1 - pulseGlow) * 0.14)
-                                or item.baseTrans
+                if vis or not Config.ScriptZeroLag then
+                    local baseRot = (t * 165) % 360
+                    if vis then
+                        mainStrokeGrad.Rotation = (baseRot * 0.85) % 360
+                        statusLED.BackgroundTransparency = 0.16 + M.abs(M.sin(t * 2.8)) * 0.48
+                    end
+                    local activeTab = Runtime.activeTabName
+                    local pulseGlow = 0.5 + 0.5 * M.sin(t * 5.0)
+                    for i = 1, #Runtime.RGBLightningItems do
+                        local item = Runtime.RGBLightningItems[i]
+                        if item.stroke and item.stroke.Parent then
+                            local isAlways = (item.pageTag == "_ALWAYS")
+                            if isAlways or (mainVis and item.pageTag == activeTab) then
+                                item.grad.Rotation = (baseRot + item.phase) % 360
+                                item.stroke.Transparency = item.isActive
+                                    and (item.activeTrans + (1 - pulseGlow) * 0.14)
+                                    or item.baseTrans
+                            end
                         end
                     end
                 end
@@ -2244,14 +2275,24 @@ local function refreshPlayerCacheEntry(plr)
         entry = {}
         PlayerCache[plr] = entry
     end
-    entry.char = char
     if char and char.Parent then
-        entry.hum = char:FindFirstChildOfClass("Humanoid")
-        entry.head = char:FindFirstChild("Head")
-        entry.root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
-        entry.ff = char:FindFirstChildOfClass("ForceField")
+        local sameChar = (entry.char == char)
+        if not (sameChar and entry.hum and entry.hum.Parent == char) then
+            entry.hum = char:FindFirstChildOfClass("Humanoid")
+        end
+        if not (sameChar and entry.head and entry.head.Parent == char) then
+            entry.head = char:FindFirstChild("Head")
+        end
+        if not (sameChar and entry.root and entry.root.Parent == char) then
+            entry.root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+        end
+        if not (sameChar and entry.ff and entry.ff.Parent == char) then
+            entry.ff = char:FindFirstChildOfClass("ForceField")
+        end
+        entry.char = char
         entry.targetPart = entry.head
     else
+        entry.char = char
         entry.hum = nil
         entry.head = nil
         entry.root = nil
@@ -2322,7 +2363,7 @@ local function initPlayerCache()
             for _, plr in ipairs(Players:GetPlayers()) do
                 refreshPlayerCacheEntry(plr)
             end
-            task.wait(1.5)
+            task.wait(0.65)
         end
     end)
 end
@@ -2394,10 +2435,16 @@ local function isVisible(part, origin)
     return false, result.Instance
 end
 
+local lastVpX, lastVpY, cachedCenterVec = -1, -1, Vector2.new(0, 0)
 local function getAimScreenCenter(cam)
     if UIS.TouchEnabled or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
         local vp = cam.ViewportSize
-        return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        if vp.X ~= lastVpX or vp.Y ~= lastVpY then
+            lastVpX = vp.X
+            lastVpY = vp.Y
+            cachedCenterVec = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        end
+        return cachedCenterVec
     end
     return UIS:GetMouseLocation()
 end
@@ -2504,136 +2551,76 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     self.lastToX = -1
     self.lastToY = -1
 
-    if DrawingImmediate then
-        self.signal = DrawingImmediate.GetPaint(1)
-    elseif Drawing and cleardrawcache then
-        self.fov = Drawing.new("Circle")
-        self.fov.Color = Color3.new(1, 0, 0)
-        self.fov.Radius = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
-        self.fov.Thickness = 1
-        self.fov.Transparency = 1
-        self.fov.Filled = false
-        self.fov.NumSides = 48
+    self.p = Instance.new("ScreenGui")
+    self.p.ResetOnSpawn = false
+    self.p.IgnoreGuiInset = true
+    self.p.DisplayOrder = 40
+    Core.protectGui(self.p)
+
+    do
+        self.fov = Instance.new("Frame", self.p)
+        self.fov.Name = Core.randomGuidName()
+        self.fov.AnchorPoint = Vector2.new(0.5, 0.5)
+        local r = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
+        self.fov.Size = UDim2.fromOffset(r * 2, r * 2)
+        self.fov.Position = UDim2.fromOffset(0, 0)
+        self.fov.BackgroundTransparency = 1
+        self.fov.ZIndex = 8
         self.fov.Visible = self.on
 
-        self.line = Drawing.new("Line")
-        self.line.Thickness = 2
-        self.line.Color = Color3.new(1, 0, 0)
-        self.line.Transparency = 0.5
-        self.line.Visible = self.on
-    else
-        self.p = Instance.new("ScreenGui")
-        self.p.ResetOnSpawn = false
-        self.p.IgnoreGuiInset = true
-        self.p.DisplayOrder = 40
-        Core.protectGui(self.p)
+        local corner = Instance.new("UICorner", self.fov)
+        corner.Name = Core.randomGuidName()
+        corner.CornerRadius = UDim.new(1, 0)
 
-        do
-            self.fov = Instance.new("Frame", self.p)
-            self.fov.Name = Core.randomGuidName()
-            self.fov.AnchorPoint = Vector2.new(0.5, 0.5)
-            local r = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
-            self.fov.Size = UDim2.new(0, r * 2, 0, r * 2)
-            self.fov.Position = UDim2.new(0, 0, 0, 0)
-            self.fov.BackgroundTransparency = 1
-            self.fov.Visible = self.on
+        local stroke = Instance.new("UIStroke", self.fov)
+        stroke.Name = Core.randomGuidName()
+        stroke.Color = Color3.new(1, 0, 0)
+        stroke.Thickness = 1.6
+        stroke.LineJoinMode = Enum.LineJoinMode.Round
+        stroke.Transparency = 0
+        self.fovStroke = stroke
+    end
 
-            local corner = Instance.new("UICorner", self.fov)
-            corner.Name = Core.randomGuidName()
-            corner.CornerRadius = UDim.new(1, 0)
-
-            local stroke = Instance.new("UIStroke", self.fov)
-            stroke.Name = Core.randomGuidName()
-            stroke.Color = Color3.new(1, 0, 0)
-            stroke.Thickness = 1
-            stroke.LineJoinMode = Enum.LineJoinMode.Round
-            stroke.Transparency = 0
-            self.fovStroke = stroke
-        end
-
-        do
-            self.line = Instance.new("Frame", self.p)
-            self.line.Name = Core.randomGuidName()
-            self.line.AnchorPoint = Vector2.new(0.5, 0.5)
-            self.line.Size = UDim2.new(0, 0, 0, 0)
-            self.line.Position = UDim2.new(0, 0, 0, 0)
-            self.line.BackgroundTransparency = 0.5
-            self.line.Visible = self.on
-
-            local lStroke = Instance.new("UIStroke", self.line)
-            lStroke.Name = Core.randomGuidName()
-            lStroke.Color = Color3.new(1, 0, 0)
-            lStroke.Thickness = 1
-            lStroke.LineJoinMode = Enum.LineJoinMode.Round
-            lStroke.Transparency = 0.5
-        end
+    do
+        self.line = Instance.new("Frame", self.p)
+        self.line.Name = Core.randomGuidName()
+        self.line.AnchorPoint = Vector2.new(0.5, 0.5)
+        self.line.BorderSizePixel = 0
+        self.line.Size = UDim2.fromOffset(0, 2)
+        self.line.Position = UDim2.fromOffset(0, 0)
+        self.line.BackgroundColor3 = Color3.new(0, 1, 0)
+        self.line.BackgroundTransparency = 0.15
+        self.line.ZIndex = 9
+        self.line.Visible = false
     end
 
     local function cSet(isGreen)
-        if self.lastGreen == isGreen and not self.signal then return end
+        if self.lastGreen == isGreen then return end
         self.lastGreen = isGreen
         local colour = isGreen and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
-        if self.p then
-            if self.fovStroke then
-                self.fovStroke.Color = colour
-            end
-        elseif self.signal then
-            return colour
-        elseif self.fov then
-            self.fov.Color = colour
+        if self.fovStroke then
+            self.fovStroke.Color = colour
+        end
+        if self.line then
+            self.line.BackgroundColor3 = colour
         end
     end
 
-    self.connection = self.signal and self.signal:Connect(function()
-        if self.on and Config.Active then
-            local cam = workspace.CurrentCamera
-            if not cam then return end
-            local pos = getAimScreenCenter(cam)
-            local set = false
-            local renderRadius = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
-
-            local c, cpos = self.func(cam.CFrame.Position)
-            if c or cpos then
-                local p, onScreen = cam:WorldToViewportPoint(cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position))
-                if onScreen then
-                    p = Vector2.new(p.X, p.Y)
-                    DrawingImmediate.Line(pos, p, Color3.new(1, 0, 0), 1, 2)
-                    set = true
-                else
-                    set = false
-                end
-            else
-                set = false
-            end
-            DrawingImmediate.Circle(pos, renderRadius, cSet(set), 1, 48, 1)
-        end
-    end) or RunService.RenderStepped:Connect(function()
+    self.connection = RunService.RenderStepped:Connect(function()
         local cam = workspace.CurrentCamera
-        if self.on and Config.Active and cam then
+        if self.on and Config.Active and cam and self.p and self.p.Parent then
             local pos = getAimScreenCenter(cam)
             local renderRadius = M.clamp(self.size == math.huge and 9999 or self.size, 0, 9999)
 
             if self.fov then
-                if self.p then
-                    if self.lastPosX ~= pos.X or self.lastPosY ~= pos.Y then
-                        self.lastPosX = pos.X
-                        self.lastPosY = pos.Y
-                        self.fov.Position = UDim2.new(0, pos.X, 0, pos.Y)
-                    end
-                    if self.lastRadius ~= renderRadius then
-                        self.lastRadius = renderRadius
-                        self.fov.Size = UDim2.new(0, renderRadius * 2, 0, renderRadius * 2)
-                    end
-                else
-                    if self.lastPosX ~= pos.X or self.lastPosY ~= pos.Y then
-                        self.lastPosX = pos.X
-                        self.lastPosY = pos.Y
-                        self.fov.Position = pos
-                    end
-                    if self.lastRadius ~= renderRadius then
-                        self.lastRadius = renderRadius
-                        self.fov.Radius = renderRadius
-                    end
+                if self.lastPosX ~= pos.X or self.lastPosY ~= pos.Y then
+                    self.lastPosX = pos.X
+                    self.lastPosY = pos.Y
+                    self.fov.Position = UDim2.fromOffset(pos.X, pos.Y)
+                end
+                if self.lastRadius ~= renderRadius then
+                    self.lastRadius = renderRadius
+                    self.fov.Size = UDim2.fromOffset(renderRadius * 2, renderRadius * 2)
                 end
                 if not self.fov.Visible then self.fov.Visible = true end
             end
@@ -2641,28 +2628,23 @@ function DrawLib.new(sFOV, tFunc, mCenter)
             if self.line then
                 local c, cpos = self.func(cam.CFrame.Position)
                 if c or cpos then
-                    local p, onScreen = cam:WorldToViewportPoint(cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position))
-                    if onScreen then
-                        p = Vector2.new(p.X, p.Y)
+                    local p3d, onScreen = cam:WorldToViewportPoint(cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position))
+                    if onScreen and p3d.Z > 0 then
                         if (not self.line.Visible)
-                            or M.abs(p.X - self.lastToX) >= 0.5 or M.abs(p.Y - self.lastToY) >= 0.5
+                            or M.abs(p3d.X - self.lastToX) >= 0.5 or M.abs(p3d.Y - self.lastToY) >= 0.5
                             or M.abs(pos.X - self.lastFromX) >= 0.5 or M.abs(pos.Y - self.lastFromY) >= 0.5 then
                             self.lastFromX = pos.X
                             self.lastFromY = pos.Y
-                            self.lastToX = p.X
-                            self.lastToY = p.Y
-                            if self.p then
-                                local npos = (pos + p) / 2
-                                local l = (pos - p).Magnitude
-                                local a = math.atan2(p.Y - pos.Y, p.X - pos.X)
+                            self.lastToX = p3d.X
+                            self.lastToY = p3d.Y
+                            local p = Vector2.new(p3d.X, p3d.Y)
+                            local npos = (pos + p) * 0.5
+                            local l = (pos - p).Magnitude
+                            local a = math.atan2(p.Y - pos.Y, p.X - pos.X)
 
-                                self.line.Position = UDim2.fromOffset(npos.X, npos.Y)
-                                self.line.Size = UDim2.fromOffset(l, 0)
-                                self.line.Rotation = math.deg(a)
-                            else
-                                self.line.From = pos
-                                self.line.To = p
-                            end
+                            self.line.Position = UDim2.fromOffset(npos.X, npos.Y)
+                            self.line.Size = UDim2.fromOffset(l, 2)
+                            self.line.Rotation = math.deg(a)
                         end
                         if not self.line.Visible then self.line.Visible = true end
                         cSet(true)
@@ -2687,6 +2669,8 @@ function DrawLib:set(sFOV)
 end
 
 function DrawLib:start()
+    self.lastGreen = nil
+    self.lastToX = -1
     self.on = true
 end
 
@@ -2704,17 +2688,8 @@ function DrawLib:terminate()
         pcall(function() self.p:Destroy() end)
         self.p = nil
         self.fov = nil
+        self.fovStroke = nil
         self.line = nil
-    elseif self.signal then
-        self.signal = nil
-    else
-        pcall(function()
-            if self.fov and self.fov.Remove then self.fov:Remove() end
-            if self.line and self.line.Remove then self.line:Remove() end
-            if type(cleardrawcache) == "function" then
-                cleardrawcache()
-            end
-        end)
     end
 end
 
@@ -2919,7 +2894,7 @@ function ESPModule.start()
         ESPModule.removeEntry(leavingPlr)
     end))
 
-    local espAcc = 0
+    local espAcc = 1.0
     Runtime.ESP.Conn = Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
         if not Config.Active or not Env.sneeky_esp then
             for _, entry in pairs(Runtime.ESP.Entries) do
@@ -2941,12 +2916,17 @@ function ESPModule.start()
         local cam = workspace.CurrentCamera
         local refOrigin = (myRoot and myRoot.Position) or (cam and cam.CFrame.Position)
 
-        for plr, pEntry in pairs(PlayerCache) do
+        for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= Player and plr.Parent then
+                local pEntry = PlayerCache[plr]
+                if not pEntry or pEntry.char ~= plr.Character or (plr.Character and not pEntry.head and not pEntry.root) then
+                    pEntry = refreshPlayerCacheEntry(plr)
+                end
+
                 local entry = ESPModule.getOrCreateEntry(plr)
-                local char = pEntry.char
-                local hum = pEntry.hum
-                local adornee = pEntry.head or pEntry.root
+                local char = pEntry and pEntry.char
+                local hum = pEntry and pEntry.hum
+                local adornee = pEntry and (pEntry.head or pEntry.root)
 
                 if char and char.Parent and hum and hum.Health > 0 and adornee and adornee.Parent then
                     local hp = M.floor(hum.Health + 0.5)
@@ -2973,6 +2953,12 @@ function ESPModule.start()
                 end
             end
         end
+
+        for stalePlr in pairs(Runtime.ESP.Entries) do
+            if not stalePlr or not stalePlr.Parent then
+                ESPModule.removeEntry(stalePlr)
+            end
+        end
     end))
 end
 
@@ -2992,6 +2978,14 @@ function ESPModule.stop()
         pcall(function() Runtime.ESP.Gui:Destroy() end)
         Runtime.ESP.Gui = nil
     end
+end
+
+function ESPModule.refresh()
+    ESPModule.stop()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        refreshPlayerCacheEntry(plr)
+    end
+    ESPModule.start()
 end
 
 ----------------------------------------------------------------
@@ -3624,7 +3618,7 @@ do
                 for idx = 1, #desc do
                     if not Config.FPSBoost or myPGen ~= Perf.potatoGen then return end
                     pcall(makePotato, desc[idx])
-                    if (idx % 64 == 0) and (M.clock() - sliceT0 >= 0.0022) then
+                    if (idx % 24 == 0) and (M.clock() - sliceT0 >= 0.0014) then
                         task.wait()
                         sliceT0 = M.clock()
                     end
@@ -3694,7 +3688,7 @@ do
                     end)
                     potatoBackup[inst] = nil
                     n += 1
-                    if (n % 64 == 0) and (M.clock() - sliceT0 >= 0.0025) then
+                    if (n % 24 == 0) and (M.clock() - sliceT0 >= 0.0014) then
                         task.wait()
                         sliceT0 = M.clock()
                     end
@@ -4622,13 +4616,38 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Esp"],
         2,
         "👁️ Player ESP (Name | Health | Studs)",
-        "Shows Name, Health, Studs and AlwaysOnTop highlight",
+        "Shows Name, Health, Studs (head billboard)",
         "sneeky_esp",
         function() return Env.sneeky_esp end,
         function(v) Env.sneeky_esp = v end,
         "Esp",
         40
     )
+
+    local EspRefreshBtn = UILib.new("TextButton", {
+        Size = UDim2.new(1, -6, 0, 30),
+        BackgroundColor3 = Color3.fromRGB(36, 24, 54),
+        Text = "🔄 Refresh Entire ESP (Fix & Rebuild All Players)",
+        TextColor3 = Theme.CyberCyan,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        LayoutOrder = 3,
+        ZIndex = 4,
+    }, Pages["Esp"])
+    UILib.corner(EspRefreshBtn, UDim.new(0, 7))
+    UILib.stroke(EspRefreshBtn, Theme.CyberCyan, 1)
+    UILib.attachPressSpring(EspRefreshBtn)
+
+    EspRefreshBtn.MouseButton1Click:Connect(function()
+        Core.playMeowSFX()
+        ESPModule.refresh()
+        EspRefreshBtn.Text = "✅ ESP Refreshed & Rebuilt!"
+        task.delay(0.9, function()
+            if EspRefreshBtn and EspRefreshBtn.Parent then
+                EspRefreshBtn.Text = "🔄 Refresh Entire ESP (Fix & Rebuild All Players)"
+            end
+        end)
+    end)
 
     -- Visual Tab (Korblox Right Leg & Headless Head Only)
     createStatusLabel(Pages["Visual"], "Client Avatar Visuals (Korblox & Headless)", Theme.CyberCyan, false, 9)
