@@ -2263,6 +2263,7 @@ end
 ----------------------------------------------------------------
 local PlayerCache = {}
 local playerCacheLoopStarted = false
+local lastCombatDt = 1 / 60
 
 local function refreshPlayerCacheEntry(plr)
     if not plr or not plr.Parent then
@@ -2277,6 +2278,11 @@ local function refreshPlayerCacheEntry(plr)
     end
     if char and char.Parent then
         local sameChar = (entry.char == char)
+        if not sameChar then
+            entry.lastTrackPos = nil
+            entry.obsVel = nil
+            entry.lastStreamReq = nil
+        end
         if not (sameChar and entry.hum and entry.hum.Parent == char) then
             entry.hum = char:FindFirstChildOfClass("Humanoid")
         end
@@ -2285,6 +2291,9 @@ local function refreshPlayerCacheEntry(plr)
         end
         if not (sameChar and entry.root and entry.root.Parent == char) then
             entry.root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+        end
+        if not (sameChar and entry.primary and entry.primary.Parent == char) then
+            entry.primary = char.PrimaryPart or entry.root
         end
         if not (sameChar and entry.ff and entry.ff.Parent == char) then
             entry.ff = char:FindFirstChildOfClass("ForceField")
@@ -2296,8 +2305,12 @@ local function refreshPlayerCacheEntry(plr)
         entry.hum = nil
         entry.head = nil
         entry.root = nil
+        entry.primary = nil
         entry.ff = nil
         entry.targetPart = nil
+        entry.lastTrackPos = nil
+        entry.obsVel = nil
+        entry.lastStreamReq = nil
     end
     return entry
 end
@@ -2339,8 +2352,12 @@ local function hookPlayerCache(plr)
             entry.hum = nil
             entry.head = nil
             entry.root = nil
+            entry.primary = nil
             entry.ff = nil
             entry.targetPart = nil
+            entry.lastTrackPos = nil
+            entry.obsVel = nil
+            entry.lastStreamReq = nil
         end
     end))
 end
@@ -2370,19 +2387,88 @@ end
 
 initPlayerCache()
 
+local function getPredictedPartPos(part, entry, dtLead)
+    if not (part and part.Parent) then
+        return Vector3.zero
+    end
+    local basePos = part.Position
+    local asmVel = part.AssemblyLinearVelocity
+    local hum = entry and entry.hum
+    local seat = hum and hum.SeatPart
+    if seat and seat:IsA("BasePart") then
+        local seatVel = seat.AssemblyLinearVelocity
+        if asmVel.Magnitude < 1.5 and seatVel.Magnitude > asmVel.Magnitude then
+            asmVel = seatVel
+        end
+    end
+    local okArp, arp = pcall(function() return part.AssemblyRootPart end)
+    if okArp and arp and arp ~= part and arp:IsA("BasePart") then
+        asmVel = asmVel + arp.AssemblyAngularVelocity:Cross(basePos - arp.Position)
+    end
+
+    local obsVel = (entry and entry.obsVel) or Vector3.zero
+    local vel
+    if obsVel.Magnitude > 1.5 and asmVel.Magnitude < obsVel.Magnitude * 0.35 then
+        vel = obsVel
+    elseif asmVel.Magnitude > 1.5 and obsVel.Magnitude > 1.5 then
+        vel = asmVel * 0.55 + obsVel * 0.45
+    else
+        vel = (asmVel.Magnitude >= obsVel.Magnitude) and asmVel or obsVel
+    end
+    return basePos + vel * M.clamp(dtLead or lastCombatDt, 0, 0.06)
+end
+
+local function worldToScreenInf(cam, worldPos)
+    local p = cam:WorldToViewportPoint(worldPos)
+    if p.Z <= 0 then
+        return p, false
+    end
+    local vp = cam.ViewportSize
+    return p, (p.X >= 0 and p.X <= vp.X and p.Y >= 0 and p.Y <= vp.Y)
+end
+
 local rp = RaycastParams.new()
 rp.FilterType = Enum.RaycastFilterType.Exclude
 rp.IgnoreWater = true
 
+local MAX_RAY_SEG = 14500
 local cachedFilterList = {}
 local lastFilterRefresh = -100
-local cachedTargetPart, cachedTargetPlayer, cachedTargetChar, cachedTargetT, cachedTargetOrigin = nil, nil, nil, -100, nil
+local cachedTargetPart, cachedTargetPos, cachedTargetPlayer, cachedTargetChar, cachedTargetT, cachedTargetOrigin = nil, nil, nil, nil, -100, nil
+
+local function raycastInfinite(origin, targetPos, params)
+    local delta = targetPos - origin
+    local totalDist = delta.Magnitude
+    if totalDist <= MAX_RAY_SEG then
+        return workspace:Raycast(origin, delta, params)
+    end
+    local unit = delta / totalDist
+    local curOrigin = origin
+    local remaining = totalDist
+    for _ = 1, 20 do
+        if remaining <= 0.05 then break end
+        local segLen = M.min(remaining, MAX_RAY_SEG)
+        local hit = workspace:Raycast(curOrigin, unit * segLen, params)
+        if hit then
+            return hit
+        end
+        curOrigin = curOrigin + unit * segLen
+        remaining -= segLen
+    end
+    return nil
+end
 
 local function refreshRayFilter(char)
+    local myEntry = PlayerCache[Player]
+    local myHum = myEntry and myEntry.hum
+    local mySeat = myHum and myHum.SeatPart
+    local myVeh = mySeat and mySeat:FindFirstAncestorOfClass("Model")
+    if myVeh == workspace then myVeh = nil end
+
     local now = M.clock()
     if (now - lastFilterRefresh) >= 2.0 or #cachedFilterList == 0 then
         lastFilterRefresh = now
-        local list = {char}
+        local list = {char, myVeh or char}
         local lps = workspace:FindFirstChild("LocalPartStorage")
         if lps then
             list[#list + 1] = lps
@@ -2410,8 +2496,28 @@ local function refreshRayFilter(char)
         cachedFilterList = list
     else
         cachedFilterList[1] = char
+        cachedFilterList[2] = myVeh or char
     end
     rp.FilterDescendantsInstances = cachedFilterList
+end
+
+local function isHitOnSeatedVehicle(hitInst, targetChar)
+    if not (hitInst and targetChar and hitInst:IsA("BasePart")) then
+        return false
+    end
+    local tHum = targetChar:FindFirstChildOfClass("Humanoid")
+    local tSeat = tHum and tHum.SeatPart
+    if tSeat and tSeat:IsA("BasePart") then
+        if hitInst == tSeat then
+            return true
+        end
+        local okH, hitRoot = pcall(hitInst.GetRootPart, hitInst)
+        local okS, seatRoot = pcall(tSeat.GetRootPart, tSeat)
+        if okH and okS and hitRoot and seatRoot and hitRoot == seatRoot then
+            return true
+        end
+    end
+    return false
 end
 
 local function isVisible(part, origin)
@@ -2422,13 +2528,32 @@ local function isVisible(part, origin)
 
     refreshRayFilter(char)
 
-    local dir = part.Position - origin
-    local result = workspace:Raycast(origin, dir, rp)
+    local result = raycastInfinite(origin, part.Position, rp)
     if not result then
         return true, nil
     end
 
-    if part.Parent and result.Instance:IsDescendantOf(part.Parent) then
+    if part.Parent and (result.Instance:IsDescendantOf(part.Parent) or isHitOnSeatedVehicle(result.Instance, part.Parent)) then
+        return true, result.Instance
+    end
+
+    return false, result.Instance
+end
+
+local function isWorldPosVisible(worldPos, targetChar, origin)
+    local char = Player.Character
+    if not (char and worldPos) then
+        return false, nil
+    end
+
+    refreshRayFilter(char)
+
+    local result = raycastInfinite(origin, worldPos, rp)
+    if not result then
+        return true, nil
+    end
+
+    if targetChar and (result.Instance:IsDescendantOf(targetChar) or isHitOnSeatedVehicle(result.Instance, targetChar)) then
         return true, result.Instance
     end
 
@@ -2451,12 +2576,12 @@ end
 
 local function getTarget(origin, forceFresh)
     if not Config.Active or not Env.sneeky_silent_aim then
-        return nil, nil, nil
+        return nil, nil, nil, nil
     end
 
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil, nil, nil
+        return nil, nil, nil, nil
     end
     local camPos = cam.CFrame.Position
     origin = origin or camPos
@@ -2464,12 +2589,12 @@ local function getTarget(origin, forceFresh)
     local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
     local now = M.clock()
     if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 2.0 and (now - cachedTargetT) < 0.016 then
-        if not cachedTargetPart then
-            return nil, nil, nil
+        if not cachedTargetPart and not cachedTargetPos then
+            return nil, nil, nil, nil
         end
         local ce = cachedTargetPlayer and PlayerCache[cachedTargetPlayer]
-        if cachedTargetPart.Parent and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
-            return cachedTargetPart, nil, cachedTargetChar
+        if (not cachedTargetPart or cachedTargetPart.Parent) and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
+            return cachedTargetPart, cachedTargetPos, cachedTargetChar, cachedTargetPlayer
         end
     end
 
@@ -2482,10 +2607,13 @@ local function getTarget(origin, forceFresh)
     local playerRefPos = (myRoot and myRoot.Position) or origin
 
     local cPart = nil
+    local cPos = nil
     local cPlr = nil
     local cChar = nil
+    local cEntry = nil
     local bestWorldDist = math.huge
     local bestScreenDistSq = fovRadiusSq
+    local streamFallbackEntry, streamFallbackPos = nil, nil
 
     for plr, entry in pairs(PlayerCache) do
         if plr == Player then continue end
@@ -2496,39 +2624,77 @@ local function getTarget(origin, forceFresh)
         local hum = entry.hum
         if hum and hum.Health <= 0 then continue end
 
-        local head = entry.head
-        if not head or not head.Parent then continue end
+        local aimPart = (entry.head and entry.head.Parent) and entry.head or char:FindFirstChild("Head")
+        if not aimPart then
+            aimPart = (entry.root and entry.root.Parent) and entry.root or (entry.primary and entry.primary.Parent and entry.primary) or char.PrimaryPart
+        end
 
-        local pos, onScreen = cam:WorldToViewportPoint(head.Position)
-        if not onScreen or pos.Z <= 0 then continue end
+        local aimWorldPos = nil
+        local isPivotOnly = false
+        if aimPart and aimPart.Parent then
+            aimWorldPos = aimPart.Position
+        else
+            local okPiv, pivCF = pcall(char.GetPivot, char)
+            if okPiv and pivCF then
+                aimWorldPos = pivCF.Position
+                isPivotOnly = true
+            end
+        end
+        if not aimWorldPos then continue end
+
+        local pos, onScreen = worldToScreenInf(cam, aimWorldPos)
+        if not onScreen then continue end
 
         local dx = pos.X - refPosX
         local dy = pos.Y - refPosY
         local screenDistSq = dx * dx + dy * dy
         if screenDistSq > fovRadiusSq then continue end
 
-        local worldDist = (head.Position - playerRefPos).Magnitude
-        if worldDist > (bestWorldDist + 6) then continue end
-
-        if doWallcheck and not isVisible(head, origin) then
+        if isPivotOnly and forceFresh then
+            if not streamFallbackPos then
+                streamFallbackEntry = entry
+                streamFallbackPos = aimWorldPos
+            end
             continue
         end
 
+        local worldDist = (aimWorldPos - playerRefPos).Magnitude
+        if worldDist > (bestWorldDist + 6) then continue end
+
+        if doWallcheck then
+            local vis = aimPart and isVisible(aimPart, origin) or isWorldPosVisible(aimWorldPos, char, origin)
+            if not vis then
+                continue
+            end
+        end
+
         if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDistSq < bestScreenDistSq) then
-            cPart = head
+            cPart = aimPart
+            cPos = isPivotOnly and aimWorldPos or nil
             cPlr = plr
             cChar = char
+            cEntry = entry
             bestWorldDist = worldDist
             bestScreenDistSq = screenDistSq
         end
     end
 
+    local streamEntry = (cEntry and not (cEntry.head and cEntry.head.Parent)) and cEntry or (not cPart and streamFallbackEntry) or nil
+    if streamEntry and (now - (streamEntry.lastStreamReq or 0)) >= 1.5 then
+        streamEntry.lastStreamReq = now
+        local reqPos = (cPart and cPart.Position) or cPos or streamFallbackPos
+        if reqPos then
+            task.spawn(function() pcall(Player.RequestStreamAroundAsync, Player, reqPos, 1) end)
+        end
+    end
+
     cachedTargetPart = cPart
+    cachedTargetPos = cPos
     cachedTargetPlayer = cPlr
     cachedTargetChar = cChar
     cachedTargetOrigin = origin
     cachedTargetT = now
-    return cPart, nil, cChar
+    return cPart, cPos, cChar, cPlr
 end
 
 Env.__YUI_SILENT_GET_TARGET = getTarget
@@ -2628,8 +2794,9 @@ function DrawLib.new(sFOV, tFunc, mCenter)
             if self.line then
                 local c, cpos = self.func(cam.CFrame.Position)
                 if c or cpos then
-                    local p3d, onScreen = cam:WorldToViewportPoint(cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position))
-                    if onScreen and p3d.Z > 0 then
+                    local worldPos = cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position)
+                    local p3d, onScreen = worldToScreenInf(cam, worldPos)
+                    if onScreen then
                         if (not self.line.Visible)
                             or M.abs(p3d.X - self.lastToX) >= 0.5 or M.abs(p3d.Y - self.lastToY) >= 0.5
                             or M.abs(pos.X - self.lastFromX) >= 0.5 or M.abs(pos.Y - self.lastFromY) >= 0.5 then
@@ -2693,24 +2860,165 @@ function DrawLib:terminate()
     end
 end
 
-local wbSharedParams = RaycastParams.new()
-wbSharedParams.FilterType = Enum.RaycastFilterType.Include
-wbSharedParams.IgnoreWater = true
-wbSharedParams.RespectCanCollide = false
+local ActiveHomingCasts = {}
 
-local wbActiveTargetHead = nil
-local wbActiveTargetChar = nil
-local wbFilterTable = {nil}
+local function disconnectPostConns(item)
+    if item.postHbConn then
+        pcall(function() item.postHbConn:Disconnect() end)
+        item.postHbConn = nil
+    end
+    if item.postRsConn then
+        pcall(function() item.postRsConn:Disconnect() end)
+        item.postRsConn = nil
+    end
+end
 
-local function wbSharedPierceFn(_, rayResult)
-    local hitInst = rayResult and rayResult.Instance
-    local th = wbActiveTargetHead
-    if hitInst and th then
-        if hitInst == th or (wbActiveTargetChar and hitInst:IsDescendantOf(wbActiveTargetChar) and (hitInst.Name == "Head" or hitInst == th)) then
-            return false
+local function removeHomingItem(targetItem)
+    for i = #ActiveHomingCasts, 1, -1 do
+        if ActiveHomingCasts[i] == targetItem then
+            table.remove(ActiveHomingCasts, i)
         end
     end
-    return true
+    disconnectPostConns(targetItem)
+end
+
+local function clearActiveHomingCasts()
+    for i = #ActiveHomingCasts, 1, -1 do
+        disconnectPostConns(ActiveHomingCasts[i])
+        ActiveHomingCasts[i] = nil
+    end
+end
+
+local function reaimCastEntry(item, dt)
+    if not (Config.Active and Env.sneeky_silent_aim) then
+        return false
+    end
+    local c = item.target
+    if not (c and c.Parent) or (M.clock() - item.born) > 3.5 then
+        return false
+    end
+    local entry = item.entry
+    if entry and entry.hum and entry.hum.Health <= 0 then
+        return false
+    end
+
+    local okRun, keepAlive = pcall(function()
+        local cast = item.cast
+        local st = type(cast) == "table" and cast.StateInfo
+        local ri = type(cast) == "table" and cast.RayInfo
+        if type(st) ~= "table" or type(ri) ~= "table" then
+            return false
+        end
+        if not c.CanQuery then
+            c.CanQuery = true
+        end
+        ri.MaxDistance = 9e9
+        if item.useWhitelist then
+            ri.Parameters = item.params
+            ri.CanPierceCallback = item.pierce
+        end
+
+        local safeDt = M.clamp(tonumber(dt) or lastCombatDt, 0.001, 0.1)
+        local totalRuntime = tonumber(st.TotalRuntime) or 0
+        local livePos = c.Position
+        local trajs = st.Trajectories
+
+        if totalRuntime == 0 then
+            local t1 = type(trajs) == "table" and trajs[1]
+            local curOrigin = (type(t1) == "table" and typeof(t1.Origin) == "Vector3") and t1.Origin or item.origin
+            local vec = livePos - curOrigin
+            local d = vec.Magnitude
+            if d > 0.001 then
+                local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
+                local newVel = (vec / d) * (stepDist / safeDt)
+                if type(t1) == "table" then
+                    t1.InitialVelocity = newVel
+                    t1.Acceleration = Vector3.zero
+                else
+                    pcall(cast.SetAcceleration, cast, Vector3.zero)
+                    pcall(cast.SetVelocity, cast, newVel)
+                end
+            end
+        else
+            local okP, curPos = pcall(cast.GetPosition, cast)
+            if not okP or typeof(curPos) ~= "Vector3" then
+                local lastT = type(trajs) == "table" and trajs[#trajs]
+                if type(lastT) == "table" and typeof(lastT.Origin) == "Vector3" then
+                    local segElapsed = M.max(0, totalRuntime - (tonumber(lastT.StartTime) or 0))
+                    local iv = typeof(lastT.InitialVelocity) == "Vector3" and lastT.InitialVelocity or Vector3.zero
+                    local acc = typeof(lastT.Acceleration) == "Vector3" and lastT.Acceleration or Vector3.zero
+                    curPos = lastT.Origin + iv * segElapsed + acc * (0.5 * segElapsed * segElapsed)
+                end
+            end
+            if typeof(curPos) == "Vector3" then
+                local vec = livePos - curPos
+                local d = vec.Magnitude
+                if d > 0.001 then
+                    local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
+                    local newVel = (vec / d) * (stepDist / safeDt)
+                    pcall(cast.SetAcceleration, cast, Vector3.zero)
+                    pcall(cast.SetVelocity, cast, newVel)
+                end
+            end
+        end
+        return true
+    end)
+
+    return okRun and keepAlive
+end
+
+local function stepAllHomingCasts(dt)
+    local n = #ActiveHomingCasts
+    if n == 0 then return end
+    for i = n, 1, -1 do
+        local item = ActiveHomingCasts[i]
+        if not item or not reaimCastEntry(item, dt) then
+            if item then
+                disconnectPostConns(item)
+            end
+            table.remove(ActiveHomingCasts, i)
+        end
+    end
+end
+
+local function startHomingAndVelocityLoops()
+    clearActiveHomingCasts()
+    Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
+        stepAllHomingCasts(dt)
+    end))
+    Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
+        stepAllHomingCasts(stepDt)
+    end))
+    Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
+        if not Config.Active then return end
+        lastCombatDt = M.clamp(dt or (1 / 60), 0.001, 0.1)
+        for plr, entry in pairs(PlayerCache) do
+            if plr ~= Player and entry.char and entry.char.Parent then
+                local trackPart = (entry.head and entry.head.Parent) and entry.head or (entry.root and entry.root.Parent and entry.root)
+                if trackPart then
+                    local posNow = trackPart.Position
+                    local prev = entry.lastTrackPos
+                    if prev and dt and dt > 0.0001 and dt < 0.25 then
+                        local rawVel = (posNow - prev) / dt
+                        if rawVel.Magnitude < 2500 then
+                            if entry.obsVel then
+                                entry.obsVel = entry.obsVel:Lerp(rawVel, 0.65)
+                            else
+                                entry.obsVel = rawVel
+                            end
+                        else
+                            entry.obsVel = nil
+                        end
+                    end
+                    entry.lastTrackPos = posNow
+                else
+                    entry.lastTrackPos = nil
+                    entry.obsVel = nil
+                end
+            end
+        end
+        stepAllHomingCasts(dt)
+    end))
 end
 
 local function setupWarTycoonBulletHook()
@@ -2722,58 +3030,120 @@ local function setupWarTycoonBulletHook()
         inAcHandler = true
 
         local getter = Env.__YUI_SILENT_GET_TARGET
-        local okG, c, _, cChar = false, nil, nil, nil
+        local okG, c, _, _, cPlr = false, nil, nil, nil, nil
         if getter then
-            okG, c, _, cChar = pcall(getter, origin, true)
+            okG, c, _, _, cPlr = pcall(getter, origin, true)
             if not okG then c = nil end
         end
 
-        if c then
-            local dir = c.Position - origin
-            local dist = dir.Magnitude
-            local unitDir = dist > 0.001 and (dir / dist) or direction
+        if c and c.Parent then
+            if not c.CanQuery then
+                pcall(function() c.CanQuery = true end)
+            end
 
-            if Env.sneeky_wallbang then
-                wbActiveTargetHead = c
-                wbActiveTargetChar = cChar or c.Parent or c
-                wbFilterTable[1] = wbActiveTargetChar
-                wbSharedParams.FilterDescendantsInstances = wbFilterTable
+            local targetEntry = cPlr and PlayerCache[cPlr] or nil
+            local estDt = M.clamp(lastCombatDt, 0.004, 0.05)
+            local aimPos = getPredictedPartPos(c, targetEntry, estDt)
+            local dirVec = aimPos - origin
+            local dist = dirVec.Magnitude
+            local unitDir = dist > 0.001 and (dirVec / dist) or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
+            local stepDist = (dist <= 14000) and M.clamp(dist + 250, 500, 14500) or 14000
+            local castDir = unitDir * 1e6
+            local initVel = unitDir * (stepDist / estDt)
 
-                local hasOrigParams, origParams = false, nil
-                local hasOrigPierce, origPierce = false, nil
-                if type(castDataPacket) == "table" then
+            local useHeadWhitelist = Env.sneeky_wallbang or Env.sneeky_wallcheck or isVisible(c, origin)
+            local headParams, pierceFn = nil, nil
+            if useHeadWhitelist then
+                headParams = RaycastParams.new()
+                headParams.FilterType = Enum.RaycastFilterType.Include
+                headParams.FilterDescendantsInstances = {c}
+                headParams.IgnoreWater = true
+                headParams.RespectCanCollide = false
+
+                pierceFn = function(_, rayResult)
+                    return not (rayResult and rayResult.Instance == c)
+                end
+            end
+
+            local hasOrigParams, origParams = false, nil
+            local hasOrigPierce, origPierce = false, nil
+            local hasOrigMaxDist, origMaxDist = false, nil
+            local hasOrigAccel, origAccel = false, nil
+            if type(castDataPacket) == "table" then
+                hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
+                hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
+                if useHeadWhitelist then
                     hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
                     hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
-                    pcall(function()
-                        castDataPacket.RaycastParams = wbSharedParams
-                        castDataPacket.CanPierceFunction = wbSharedPierceFn
-                    end)
                 end
+                pcall(function()
+                    if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
+                    if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
+                    if useHeadWhitelist then
+                        if hasOrigParams then castDataPacket.RaycastParams = headParams end
+                        if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
+                    end
+                end)
+            end
 
-                local okCast, castObj = pcall(oldFn, caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+            local okCast, castObj = pcall(oldFn, caster, origin, castDir, initVel, castDataPacket, ...)
 
-                if type(castDataPacket) == "table" then
-                    pcall(function()
+            if type(castDataPacket) == "table" then
+                pcall(function()
+                    if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
+                    if hasOrigAccel then castDataPacket.Acceleration = origAccel end
+                    if useHeadWhitelist then
                         if hasOrigParams then castDataPacket.RaycastParams = origParams end
                         if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
-                    end)
-                end
-
-                inAcHandler = false
-                if okCast and type(castObj) == "table" and type(castObj.RayInfo) == "table" then
-                    pcall(function()
-                        castObj.RayInfo.Parameters = wbSharedParams
-                        castObj.RayInfo.CanPierceCallback = wbSharedPierceFn
-                    end)
-                end
-                if okCast then
-                    return castObj
-                end
-                return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+                    end
+                end)
             end
 
             inAcHandler = false
-            return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+            if okCast and type(castObj) == "table" then
+                pcall(function()
+                    if type(castObj.RayInfo) == "table" then
+                        castObj.RayInfo.MaxDistance = 9e9
+                        if useHeadWhitelist then
+                            castObj.RayInfo.Parameters = headParams
+                            castObj.RayInfo.CanPierceCallback = pierceFn
+                        end
+                    end
+                    if type(castObj.SetAcceleration) == "function" then
+                        castObj:SetAcceleration(Vector3.zero)
+                    end
+                    local st = castObj.StateInfo
+                    if type(st) == "table" and type(st.Trajectories) == "table" and type(st.Trajectories[1]) == "table" then
+                        st.Trajectories[1].Acceleration = Vector3.zero
+                    end
+                end)
+
+                local item = {
+                    cast = castObj,
+                    target = c,
+                    entry = targetEntry,
+                    origin = origin,
+                    useWhitelist = useHeadWhitelist,
+                    params = headParams,
+                    pierce = pierceFn,
+                    born = M.clock(),
+                    postHbConn = nil,
+                    postRsConn = nil,
+                }
+                ActiveHomingCasts[#ActiveHomingCasts + 1] = item
+                item.postHbConn = Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
+                    if not reaimCastEntry(item, dt) then
+                        removeHomingItem(item)
+                    end
+                end))
+                item.postRsConn = Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
+                    if not reaimCastEntry(item, dt) then
+                        removeHomingItem(item)
+                    end
+                end))
+                return castObj
+            end
+            return oldFn(caster, origin, castDir, initVel, castDataPacket, ...)
         end
 
         inAcHandler = false
@@ -2781,7 +3151,7 @@ local function setupWarTycoonBulletHook()
     end
 
     if Env.__YUI_WT_HOOKED then
-        Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
+        Runtime.HookStatus = "ActiveCast Hooked (100% Vehicle/Air Homing + Inf Range + Wallbang)"
         return true
     end
     if not (type(hookfunction) == "function" and type(require) == "function") then
@@ -2813,7 +3183,7 @@ local function setupWarTycoonBulletHook()
     end)))
 
     Env.__YUI_WT_HOOKED = true
-    Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
+    Runtime.HookStatus = "ActiveCast Hooked (100% Vehicle/Air Homing + Inf Range + Wallbang)"
     return true
 end
 
@@ -2839,6 +3209,7 @@ function ESPModule.removeEntry(plr)
     local entry = Runtime.ESP.Entries[plr]
     if entry then
         if entry.billboard then pcall(function() entry.billboard:Destroy() end) end
+        if entry.streamAtt then pcall(function() entry.streamAtt:Destroy() end) end
         Runtime.ESP.Entries[plr] = nil
     end
 end
@@ -2854,6 +3225,7 @@ function ESPModule.getOrCreateEntry(plr)
     local bb = Instance.new("BillboardGui")
     bb.Name = Core.randomGuidName()
     bb.AlwaysOnTop = true
+    bb.MaxDistance = math.huge
     bb.Size = UDim2.fromOffset(320, 26)
     bb.StudsOffset = Vector3.new(0, 2.5, 0)
     bb.ResetOnSpawn = false
@@ -2876,6 +3248,7 @@ function ESPModule.getOrCreateEntry(plr)
     entry = {
         billboard   = bb,
         label       = lbl,
+        streamAtt   = nil,
         lastName    = nil,
         lastHp      = nil,
         lastStuds   = nil,
@@ -2915,6 +3288,7 @@ function ESPModule.start()
         local myRoot = myEntry and (myEntry.root or myEntry.head)
         local cam = workspace.CurrentCamera
         local refOrigin = (myRoot and myRoot.Position) or (cam and cam.CFrame.Position)
+        local terrainInst = workspace:FindFirstChildOfClass("Terrain") or workspace
 
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= Player and plr.Parent then
@@ -2926,26 +3300,50 @@ function ESPModule.start()
                 local entry = ESPModule.getOrCreateEntry(plr)
                 local char = pEntry and pEntry.char
                 local hum = pEntry and pEntry.hum
-                local adornee = pEntry and (pEntry.head or pEntry.root)
+                local adornee = pEntry and (pEntry.head or pEntry.root or (char and char.PrimaryPart))
+                local alive = char and char.Parent and (not hum or hum.Health > 0)
 
-                if char and char.Parent and hum and hum.Health > 0 and adornee and adornee.Parent then
-                    local hp = M.floor(hum.Health + 0.5)
-                    local studs = refOrigin and M.floor((adornee.Position - refOrigin).Magnitude + 0.5) or 0
-                    local plrName = plr.Name
+                if alive then
+                    local worldPos = nil
+                    if adornee and adornee.Parent then
+                        worldPos = adornee.Position
+                    else
+                        local okPiv, pivCF = pcall(char.GetPivot, char)
+                        if okPiv and pivCF then
+                            worldPos = pivCF.Position
+                            if not (entry.streamAtt and entry.streamAtt.Parent) then
+                                local att = Instance.new("Attachment")
+                                att.Name = Core.randomGuidName()
+                                att.Parent = terrainInst
+                                entry.streamAtt = att
+                            end
+                            entry.streamAtt.WorldPosition = worldPos
+                            adornee = entry.streamAtt
+                        end
+                    end
 
-                    if entry.lastHp ~= hp or entry.lastStuds ~= studs or entry.lastName ~= plrName then
-                        entry.lastName = plrName
-                        entry.lastHp = hp
-                        entry.lastStuds = studs
-                        entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plrName, tostring(hp), studs)
-                    end
-                    if entry.lastAdornee ~= adornee then
-                        entry.lastAdornee = adornee
-                        entry.billboard.Adornee = adornee
-                    end
-                    if not entry.lastEnabled then
-                        entry.lastEnabled = true
-                        entry.billboard.Enabled = true
+                    if adornee and worldPos then
+                        local hp = hum and M.floor(hum.Health + 0.5) or (entry.lastHp or 100)
+                        local studs = refOrigin and M.floor((worldPos - refOrigin).Magnitude + 0.5) or 0
+                        local plrName = plr.Name
+
+                        if entry.lastHp ~= hp or entry.lastStuds ~= studs or entry.lastName ~= plrName then
+                            entry.lastName = plrName
+                            entry.lastHp = hp
+                            entry.lastStuds = studs
+                            entry.label.Text = M.fmtStr("Name: %s | Health: %s | Studs: %d", plrName, tostring(hp), studs)
+                        end
+                        if entry.lastAdornee ~= adornee then
+                            entry.lastAdornee = adornee
+                            entry.billboard.Adornee = adornee
+                        end
+                        if not entry.lastEnabled then
+                            entry.lastEnabled = true
+                            entry.billboard.Enabled = true
+                        end
+                    elseif entry.lastEnabled then
+                        entry.lastEnabled = false
+                        entry.billboard.Enabled = false
                     end
                 elseif entry.lastEnabled then
                     entry.lastEnabled = false
@@ -4046,6 +4444,7 @@ end
 
 local function startCombatAndVisualSystems()
     initPlayerCache()
+    startHomingAndVelocityLoops()
     if not Runtime.FovDraw then
         Runtime.FovDraw = DrawLib.new(tonumber(Env.sneeky_fov_size) or 140, getTarget, true)
     else
@@ -4064,6 +4463,7 @@ end
 
 local function stopCombatAndVisualSystems()
     playerCacheLoopStarted = false
+    clearActiveHomingCasts()
     for _, c in ipairs(Runtime.combatConns) do
         pcall(function() c:Disconnect() end)
     end
@@ -4531,7 +4931,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         2,
         "🎯 Silent Aim (Closest Player in FOV)",
-        "Targets closest enemy inside FOV + FastCast bullet redirect",
+        "100% Moving/Vehicle/Plane/Heli/Ship Headshot • Inf Range",
         "sneeky_silent_aim",
         function() return Env.sneeky_silent_aim end,
         function(v) Env.sneeky_silent_aim = v end,
@@ -4543,7 +4943,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         3,
         "⭕ FOV Circle & Tracer (Red / Green)",
-        "Green when enemy detected inside FOV • Red when no enemy",
+        "Green when enemy in FOV (Inf range) • Red when no enemy",
         "sneeky_fov_toggle",
         function() return Env.sneeky_fov_toggle end,
         function(v)
@@ -4583,7 +4983,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         5,
         "🧱 Wallcheck (Cover Detection)",
-        "ON: Ignores enemies behind walls • OFF: Targets through walls",
+        "ON: Ignores enemies behind walls (Inf range) • OFF: Through walls",
         "sneeky_wallcheck",
         function() return Env.sneeky_wallcheck end,
         function(v) Env.sneeky_wallcheck = v end,
@@ -4595,7 +4995,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Main"],
         6,
         "💥 Wallbang (Ignore Walls / Any Material)",
-        "Shoots through any wall, terrain, or cover (ignores materials)",
+        "Head-only pierce through all walls, armor & materials (Inf range)",
         "sneeky_wallbang",
         function() return Env.sneeky_wallbang end,
         function(v) Env.sneeky_wallbang = v end,
@@ -4616,7 +5016,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         Pages["Esp"],
         2,
         "👁️ Player ESP (Name | Health | Studs)",
-        "Shows Name, Health, Studs (head billboard)",
+        "Shows Name, Health, Studs (Inf Range + Stream-Proof)",
         "sneeky_esp",
         function() return Env.sneeky_esp end,
         function(v) Env.sneeky_esp = v end,
