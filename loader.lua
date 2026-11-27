@@ -250,29 +250,32 @@ local OriginalState = {
     Atmospheres = {},
     Clouds = {},
     ModifiedFFlags = {},
+    WalkSpeed = 16,
     Captured = false,
 }
 
 local DefaultConfig = {
-    KorbloxRight    = false,
-    Headless        = false,
+    KorbloxRight     = false,
+    Headless         = false,
 
-    ScriptZeroLag   = true,
-    AIPerfMode      = false,
-    FPSBoost        = false,
-    Disable3DRender = false,
-    RemoveFog       = false,
-    PingBoost       = false,
-    FPSCap          = 120,
-    CycleJump       = 1,
-    CycleRate       = 100,
+    ScriptZeroLag    = true,
+    AIPerfMode       = false,
+    FPSBoost         = false,
+    Disable3DRender  = false,
+    RemoveFog        = false,
+    PingBoost        = false,
+    FPSCap           = 120,
+    CycleJump        = 1,
+    CycleRate        = 100,
 
-    FlyEnabled      = false,
-    FlySpeed        = 80,
-    WalkOnWater     = false,
+    FlyEnabled       = false,
+    FlySpeed         = 80,
+    WalkOnWater      = false,
+    WalkSpeedEnabled = false,
+    WalkSpeedValue   = 100,
 
-    Active          = true,
-    Minimized       = false,
+    Active           = true,
+    Minimized        = false,
 }
 
 local Config = {}
@@ -1175,11 +1178,48 @@ local ThreatScanner = {
 
 do
     local THREAT_KW = {
-        "co-owner", "co owner", "coowner", "owner", "founder", "creator",
-        "administrator", "admin", "moderator", "mod", "staff", "developer",
-        "dev", "tester", "qa", "scripter", "builder", "modeler", "contributor",
-        "manager", "director", "head", "supervisor", "support", "helper",
+        "co-owner", "co owner", "coowner", "game owner", "owner", "founder", "game creator",
+        "administrator", "admin", "moderator", "head admin", "head mod", "staff",
+        "lead developer", "game developer",
     }
+
+    local WEAPON_TOOL_KW = {
+        "flash", "bang", "flashbang", "grenade", "frag", "smoke", "molotov", "c4", "mine",
+        "claymore", "rifle", "pistol", "sniper", "shotgun", "smg", "lmg", "rpg", "launcher",
+        "missile", "rocket", "gun", "carbine", "ak", "m4", "ar", "glock", "deagle", "mp5",
+        "uzi", "knife", "sword", "blade", "melee", "medkit", "bandage", "heal", "armor",
+        "vest", "helmet", "shield", "binoculars", "drone", "parachute", "repair", "blowtorch",
+        "wrench", "stinger", "javelin", "nuke", "airstrike", "ammo", "turret",
+    }
+
+    local ADMIN_TOOL_EXACT = {
+        ["btools"]             = true,
+        ["building tools"]     = true,
+        ["f3x"]                = true,
+        ["f3x building tools"] = true,
+        ["admin panel"]        = true,
+        ["admin tool"]         = true,
+        ["admin tools"]        = true,
+        ["ban hammer"]         = true,
+        ["banhammer"]          = true,
+        ["hd admin"]           = true,
+        ["adonis"]             = true,
+    }
+
+    local function isAdminOnlyTool(item)
+        if not item or not item:IsA("Tool") then return false end
+        local tn = item.Name:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        for _, wkw in ipairs(WEAPON_TOOL_KW) do
+            if tn:find(wkw, 1, true) then
+                return false
+            end
+        end
+        if item:FindFirstChild("ACS_Modulo") or item:FindFirstChild("GunScript") or item:FindFirstChild("Ammo")
+            or item:GetAttribute("Ammo") ~= nil or item:GetAttribute("Damage") ~= nil then
+            return false
+        end
+        return ADMIN_TOOL_EXACT[tn] == true
+    end
 
     local function matchStaffKw(str)
         if not str or str == "" then return nil end
@@ -1220,7 +1260,9 @@ do
     end
 
     function ThreatScanner.inspectPlayer(plr, forceFresh)
-        if not plr then return nil end
+        if not plr or plr == Player or plr.UserId == Player.UserId or plr.Name == Player.Name then
+            return nil
+        end
         local uid = plr.UserId
         local cached = (not forceFresh) and ThreatScanner.playerCache[uid] or nil
         if cached and (M.clock() - cached.t < 45) then
@@ -1281,12 +1323,16 @@ do
         if plr.Character then
             local head = plr.Character:FindFirstChild("Head")
             if head then
+                local espGui = Runtime.ESP and Runtime.ESP.Gui
                 for _, bb in ipairs(head:GetChildren()) do
-                    if bb:IsA("BillboardGui") then
+                    if bb:IsA("BillboardGui") and (not espGui or not bb:IsDescendantOf(espGui)) then
                         for _, d in ipairs(bb:GetDescendants()) do
-                            if d:IsA("TextLabel") and d.Text ~= "" and matchStaffKw(d.Text) then
-                                reasons[#reasons + 1] = "Overhead Tag: " .. d.Text:sub(1, 24)
-                                break
+                            if d:IsA("TextLabel") and d.Text ~= "" then
+                                local dLow = d.Text:lower()
+                                if not (dLow:find("health:", 1, true) or dLow:find("studs:", 1, true)) and matchStaffKw(d.Text) then
+                                    reasons[#reasons + 1] = "Overhead Tag: " .. d.Text:sub(1, 24)
+                                    break
+                                end
                             end
                         end
                     end
@@ -1297,11 +1343,8 @@ do
         for _, box in ipairs({plr:FindFirstChildOfClass("Backpack"), plr.Character}) do
             if box then
                 for _, item in ipairs(box:GetChildren()) do
-                    if item:IsA("Tool") then
-                        local tn = item.Name:lower()
-                        if tn:find("admin") or tn:find("ban") or tn:find("kick") or tn:find("btools") or tn:find("mod") or tn:find("staff") then
-                            reasons[#reasons + 1] = "Staff Tool: " .. item.Name
-                        end
+                    if isAdminOnlyTool(item) then
+                        reasons[#reasons + 1] = "Admin Tool: " .. item.Name
                     end
                 end
             end
@@ -1388,11 +1431,16 @@ do
     end
 
     function ThreatScanner.auditServerParallel(forceFresh, maxWaitSec)
-        local allPlayers = Players:GetPlayers()
+        local otherPlayers = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= Player and plr.UserId ~= Player.UserId and plr.Name ~= Player.Name then
+                otherPlayers[#otherPlayers + 1] = plr
+            end
+        end
         local threats = {}
         local doneCount = 0
-        local total = #allPlayers
-        for _, plr in ipairs(allPlayers) do
+        local total = #otherPlayers
+        for _, plr in ipairs(otherPlayers) do
             task.spawn(function()
                 local okI, t = pcall(ThreatScanner.inspectPlayer, plr, forceFresh)
                 if okI and t then
@@ -1406,7 +1454,7 @@ do
         while doneCount < total and (M.clock() - t0) < cap do
             task.wait(0.03)
         end
-        return threats, allPlayers
+        return threats, otherPlayers
     end
 
     function ThreatScanner.runLoadingScanner(onProceed, onAbort)
@@ -1977,7 +2025,7 @@ do
             end
 
             threatJoinConn = Players.PlayerAdded:Connect(function(newPlr)
-                if not LoadGui.Parent then return end
+                if not LoadGui.Parent or not newPlr or newPlr == Player or newPlr.UserId == Player.UserId then return end
                 task.spawn(function()
                     local t = ThreatScanner.inspectPlayer(newPlr, true)
                     if t and LoadGui.Parent then
@@ -2183,6 +2231,7 @@ end
 -- Sneeky War Tycoon Silent Aim, Closest-Player FOV, Wallcheck, Wallbang & ESP
 ----------------------------------------------------------------
 local PlayerCache = {}
+local playerCacheLoopStarted = false
 
 local function refreshPlayerCacheEntry(plr)
     if not plr or not plr.Parent then
@@ -2248,18 +2297,21 @@ local function hookPlayerCache(plr)
     end))
 end
 
-for _, existingPlr in ipairs(Players:GetPlayers()) do
-    hookPlayerCache(existingPlr)
-end
-Core.trackCombat(Players.PlayerAdded:Connect(hookPlayerCache))
-Core.trackCombat(Players.PlayerRemoving:Connect(function(leavingPlr)
-    PlayerCache[leavingPlr] = nil
-end))
-
-do
+local function initPlayerCache()
+    for k in pairs(PlayerCache) do
+        PlayerCache[k] = nil
+    end
+    for _, existingPlr in ipairs(Players:GetPlayers()) do
+        hookPlayerCache(existingPlr)
+    end
+    Core.trackCombat(Players.PlayerAdded:Connect(hookPlayerCache))
+    Core.trackCombat(Players.PlayerRemoving:Connect(function(leavingPlr)
+        PlayerCache[leavingPlr] = nil
+    end))
     local cacheGen = Runtime.Gen
+    playerCacheLoopStarted = true
     task.spawn(function()
-        while cacheGen == Runtime.Gen and Config.Active do
+        while cacheGen == Runtime.Gen and Config.Active and playerCacheLoopStarted do
             for _, plr in ipairs(Players:GetPlayers()) do
                 refreshPlayerCacheEntry(plr)
             end
@@ -2268,13 +2320,15 @@ do
     end)
 end
 
+initPlayerCache()
+
 local rp = RaycastParams.new()
 rp.FilterType = Enum.RaycastFilterType.Exclude
 rp.IgnoreWater = true
 
 local cachedFilterList = {}
 local lastFilterRefresh = -100
-local cachedTargetPart, cachedTargetPlayer, cachedTargetT, cachedTargetOrigin = nil, nil, -100, nil
+local cachedTargetPart, cachedTargetPlayer, cachedTargetChar, cachedTargetT, cachedTargetOrigin = nil, nil, nil, -100, nil
 
 local function refreshRayFilter(char)
     local now = M.clock()
@@ -2343,24 +2397,25 @@ end
 
 local function getTarget(origin, forceFresh)
     if not Config.Active or not Env.sneeky_silent_aim then
-        return nil
+        return nil, nil, nil
     end
 
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil
+        return nil, nil, nil
     end
     local camPos = cam.CFrame.Position
     origin = origin or camPos
 
+    local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
     local now = M.clock()
-    if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 1.5 and (now - cachedTargetT) < 0.025 then
+    if doWallcheck and not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 1.5 and (now - cachedTargetT) < 0.015 then
         if not cachedTargetPart then
-            return nil
+            return nil, nil, nil
         end
         local ce = cachedTargetPlayer and PlayerCache[cachedTargetPlayer]
         if cachedTargetPart.Parent and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
-            return cachedTargetPart
+            return cachedTargetPart, nil, cachedTargetChar
         end
     end
 
@@ -2369,10 +2424,10 @@ local function getTarget(origin, forceFresh)
     local myEntry = PlayerCache[Player]
     local myRoot = myEntry and (myEntry.root or myEntry.head)
     local playerRefPos = (myRoot and myRoot.Position) or origin
-    local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
 
     local cPart = nil
     local cPlr = nil
+    local cChar = nil
     local bestWorldDist = math.huge
     local bestScreenDist = fovRadius
 
@@ -2414,6 +2469,7 @@ local function getTarget(origin, forceFresh)
         if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDist < bestScreenDist) then
             cPart = tPart
             cPlr = plr
+            cChar = char
             bestWorldDist = worldDist
             bestScreenDist = screenDist
         end
@@ -2421,9 +2477,10 @@ local function getTarget(origin, forceFresh)
 
     cachedTargetPart = cPart
     cachedTargetPlayer = cPlr
+    cachedTargetChar = cChar
     cachedTargetOrigin = origin
     cachedTargetT = now
-    return cPart
+    return cPart, nil, cChar
 end
 
 Env.__YUI_SILENT_GET_TARGET = getTarget
@@ -2648,28 +2705,36 @@ function DrawLib:terminate()
     end
 end
 
+local wbSharedParams = RaycastParams.new()
+wbSharedParams.FilterType = Enum.RaycastFilterType.Include
+wbSharedParams.IgnoreWater = true
+wbSharedParams.RespectCanCollide = false
+
+local wbActiveTargetModel = nil
+local wbFilterTable = {nil}
+
+local function wbSharedPierceFn(_, rayResult)
+    local hitInst = rayResult and rayResult.Instance
+    local tm = wbActiveTargetModel
+    if hitInst and tm and (hitInst == tm or hitInst:IsDescendantOf(tm)) then
+        return false
+    end
+    return true
+end
+
 local function setupWarTycoonBulletHook()
     Env.__YUI_AC_HANDLER = function(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
         local getter = Env.__YUI_SILENT_GET_TARGET
-        local c = getter and getter(origin, true) or nil
+        local c, _, cChar = getter and getter(origin, true)
         if c then
             local dir = c.Position - origin
-            local unitDir = dir.Magnitude > 0.001 and dir.Unit or direction
-            local targetModel = c.Parent or c
+            local dist = dir.Magnitude
+            local unitDir = dist > 0.001 and (dir / dist) or direction
+            local targetModel = cChar or c:FindFirstAncestorOfClass("Model") or c.Parent or c
             if Env.sneeky_wallbang then
-                local wbParams = RaycastParams.new()
-                wbParams.FilterType = Enum.RaycastFilterType.Include
-                wbParams.FilterDescendantsInstances = {targetModel}
-                wbParams.IgnoreWater = true
-                wbParams.RespectCanCollide = false
-
-                local function pierceWallsOnly(_, rayResult)
-                    local hitInst = rayResult and rayResult.Instance
-                    if hitInst and (hitInst == targetModel or hitInst:IsDescendantOf(targetModel)) then
-                        return false
-                    end
-                    return true
-                end
+                wbActiveTargetModel = targetModel
+                wbFilterTable[1] = targetModel
+                wbSharedParams.FilterDescendantsInstances = wbFilterTable
 
                 if type(castDataPacket) == "table" then
                     if castDataPacket.__yuiOrigParams == nil then
@@ -2678,26 +2743,44 @@ local function setupWarTycoonBulletHook()
                     if castDataPacket.__yuiOrigPierce == nil then
                         castDataPacket.__yuiOrigPierce = castDataPacket.CanPierceFunction or false
                     end
+                    if castDataPacket.__yuiOrigMaxDist == nil then
+                        castDataPacket.__yuiOrigMaxDist = castDataPacket.MaxDistance or false
+                    end
+                    if castDataPacket.__yuiOrigAccel == nil then
+                        castDataPacket.__yuiOrigAccel = castDataPacket.Acceleration or false
+                    end
                     pcall(function()
-                        castDataPacket.RaycastParams = wbParams
-                        castDataPacket.CanPierceFunction = pierceWallsOnly
+                        castDataPacket.RaycastParams = wbSharedParams
+                        castDataPacket.CanPierceFunction = wbSharedPierceFn
+                        if type(castDataPacket.MaxDistance) == "number" and castDataPacket.MaxDistance < (dist + 250) then
+                            castDataPacket.MaxDistance = dist + 500
+                        end
+                        if typeof(castDataPacket.Acceleration) == "Vector3" and castDataPacket.Acceleration.Magnitude > 0 then
+                            castDataPacket.Acceleration = Vector3.zero
+                        end
                     end)
                 end
                 if type(caster) == "table" and type(caster.RayInfo) == "table" then
                     if caster.__yuiOrigParams == nil then
                         caster.__yuiOrigParams = caster.RayInfo.Parameters or false
                     end
+                    if caster.__yuiOrigPierce == nil then
+                        caster.__yuiOrigPierce = caster.RayInfo.CanPierceCallback or false
+                    end
                     pcall(function()
-                        caster.RayInfo.Parameters = wbParams
-                        caster.RayInfo.CanPierceCallback = pierceWallsOnly
+                        caster.RayInfo.Parameters = wbSharedParams
+                        caster.RayInfo.CanPierceCallback = wbSharedPierceFn
                     end)
                 end
 
                 local castObj = oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
                 if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
                     pcall(function()
-                        castObj.RayInfo.Parameters = wbParams
-                        castObj.RayInfo.CanPierceCallback = pierceWallsOnly
+                        castObj.RayInfo.Parameters = wbSharedParams
+                        castObj.RayInfo.CanPierceCallback = wbSharedPierceFn
+                        if type(castObj.RayInfo.MaxDistance) == "number" and castObj.RayInfo.MaxDistance < (dist + 250) then
+                            castObj.RayInfo.MaxDistance = dist + 500
+                        end
                     end)
                 end
                 return castObj
@@ -2713,11 +2796,28 @@ local function setupWarTycoonBulletHook()
                             castDataPacket.CanPierceFunction = (castDataPacket.__yuiOrigPierce ~= false) and castDataPacket.__yuiOrigPierce or nil
                         end)
                     end
+                    if castDataPacket.__yuiOrigMaxDist ~= nil then
+                        pcall(function()
+                            castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
+                        end)
+                    end
+                    if castDataPacket.__yuiOrigAccel ~= nil then
+                        pcall(function()
+                            castDataPacket.Acceleration = (castDataPacket.__yuiOrigAccel ~= false) and castDataPacket.__yuiOrigAccel or nil
+                        end)
+                    end
                 end
-                if type(caster) == "table" and type(caster.RayInfo) == "table" and caster.__yuiOrigParams ~= nil then
-                    pcall(function()
-                        caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
-                    end)
+                if type(caster) == "table" and type(caster.RayInfo) == "table" then
+                    if caster.__yuiOrigParams ~= nil then
+                        pcall(function()
+                            caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
+                        end)
+                    end
+                    if caster.__yuiOrigPierce ~= nil then
+                        pcall(function()
+                            caster.RayInfo.CanPierceCallback = (caster.__yuiOrigPierce ~= false) and caster.__yuiOrigPierce or nil
+                        end)
+                    end
                 end
                 return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
             end
@@ -2725,8 +2825,8 @@ local function setupWarTycoonBulletHook()
         return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
     end
 
-    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 3 then
-        Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
+    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 4 then
+        Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Smooth Wallbang)"
         return true
     end
     if not (type(hookfunction) == "function" and type(require) == "function") then
@@ -2758,8 +2858,8 @@ local function setupWarTycoonBulletHook()
     end)))
 
     Env.__YUI_WT_HOOKED = true
-    Env.__YUI_WT_HOOK_VER = 3
-    Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Wallbang Ready)"
+    Env.__YUI_WT_HOOK_VER = 4
+    Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Smooth Wallbang)"
     return true
 end
 
@@ -3012,11 +3112,11 @@ do
 end
 
 ----------------------------------------------------------------
--- Misc Character Physics (Fly & Walk on Water Only)
+-- Misc Character Physics (Fly, Walk Speed & Walk on Water)
 ----------------------------------------------------------------
 local CharPhysics = {
     bodyVel = nil, bodyGyro = nil, waterPlatform = nil, waterPartsBackup = {},
-    waterPartConn = nil, lastVoxelCheck = 0,
+    waterPartConn = nil, lastVoxelCheck = 0, walkSpeedConns = {}, trackedHum = nil,
 }
 
 do
@@ -3143,6 +3243,64 @@ do
             end
         elseif CharPhysics.waterPlatform then
             CharPhysics.waterPlatform.CFrame = CFrame.new(0, -99999, 0)
+        end
+    end
+
+    function CharPhysics.getTargetWalkSpeed()
+        local raw = tonumber(Config.WalkSpeedValue)
+        if raw == nil or raw ~= raw then return 100 end
+        if raw == M.huge or raw >= 10000 then return 2500 end
+        return M.max(0, raw)
+    end
+
+    function CharPhysics.clearWalkSpeedWatchers()
+        for i = #CharPhysics.walkSpeedConns, 1, -1 do
+            pcall(function() CharPhysics.walkSpeedConns[i]:Disconnect() end)
+            CharPhysics.walkSpeedConns[i] = nil
+        end
+        CharPhysics.trackedHum = nil
+    end
+
+    function CharPhysics.applyWalkSpeed()
+        local myEntry = PlayerCache and PlayerCache[Player]
+        local char = Player.Character
+        local hum = (myEntry and myEntry.hum) or (char and char:FindFirstChildOfClass("Humanoid"))
+        if not hum then return end
+        if not (Config.Active and Config.WalkSpeedEnabled) then
+            CharPhysics.clearWalkSpeedWatchers()
+            pcall(function() hum.WalkSpeed = OriginalState.WalkSpeed or 16 end)
+            return
+        end
+        local targetSpd = CharPhysics.getTargetWalkSpeed()
+        if CharPhysics.trackedHum ~= hum then
+            CharPhysics.clearWalkSpeedWatchers()
+            CharPhysics.trackedHum = hum
+            local function enforceNow()
+                if Config.Active and Config.WalkSpeedEnabled and hum and hum.Parent then
+                    local spd = CharPhysics.getTargetWalkSpeed()
+                    if hum.WalkSpeed ~= spd then
+                        hum.WalkSpeed = spd
+                    end
+                end
+            end
+            CharPhysics.walkSpeedConns[#CharPhysics.walkSpeedConns + 1] = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(enforceNow)
+            CharPhysics.walkSpeedConns[#CharPhysics.walkSpeedConns + 1] = hum.StateChanged:Connect(function()
+                enforceNow()
+                task.defer(enforceNow)
+            end)
+            CharPhysics.walkSpeedConns[#CharPhysics.walkSpeedConns + 1] = hum.Jumping:Connect(function()
+                enforceNow()
+                task.defer(enforceNow)
+            end)
+        end
+        if hum.WalkSpeed ~= targetSpd then
+            hum.WalkSpeed = targetSpd
+        end
+    end
+
+    function CharPhysics.stepWalkSpeed()
+        if Config.Active and Config.WalkSpeedEnabled then
+            CharPhysics.applyWalkSpeed()
         end
     end
 end
@@ -3407,6 +3565,15 @@ do
             return
         end
 
+        if inst:IsA("SpecialMesh") then
+            if isCharacterDescendant(inst) then return end
+            if not potatoBackup[inst] then
+                potatoBackup[inst] = {kind = "smesh", texId = inst.TextureId}
+            end
+            if inst.TextureId ~= "" then inst.TextureId = "" end
+            return
+        end
+
         if inst:IsA("Decal") or inst:IsA("Texture") then
             if isCharacterDescendant(inst) then return end
             if not potatoBackup[inst] then
@@ -3444,8 +3611,6 @@ do
                         ch.Density = 0; ch.Haze = 0
                     end
                 end
-                settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-                UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
                 local terrain = workspace:FindFirstChildOfClass("Terrain")
                 if terrain then
                     terrain.WaterWaveSize = 0; terrain.WaterWaveSpeed = 0; terrain.WaterReflectance = 0; terrain.WaterTransparency = 0
@@ -3494,8 +3659,6 @@ do
                         if atmo and atmo.Parent then atmo.Density = d.Density; atmo.Haze = d.Haze; atmo.Offset = d.Offset; atmo.Glare = d.Glare end
                     end
                 end
-                settings().Rendering.QualityLevel = OriginalState.QualityLevel
-                UserSettings():GetService("UserGameSettings").SavedQualityLevel = OriginalState.SavedQualityLevel
                 local terrain = workspace:FindFirstChildOfClass("Terrain")
                 if terrain then
                     terrain.WaterWaveSize = OriginalState.WaterWaveSize; terrain.WaterWaveSpeed = OriginalState.WaterWaveSpeed
@@ -3521,6 +3684,10 @@ do
                                     inst.CastShadow = orig.s
                                     if orig.texId ~= nil and inst:IsA("MeshPart") then
                                         inst.TextureID = orig.texId
+                                    end
+                                elseif orig.kind == "smesh" then
+                                    if inst:IsA("SpecialMesh") and orig.texId ~= nil then
+                                        inst.TextureId = orig.texId
                                     end
                                 elseif orig.kind == "tex" or orig.t ~= nil then
                                     inst.Transparency = orig.t
@@ -3749,6 +3916,7 @@ local function startPerfAndCharLoops()
         end
 
         if Config.FlyEnabled or CharPhysics.bodyVel then CharPhysics.stepFly() end
+        if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
 
         if renderDt > 0 and renderDt < 0.5 then
             local instFPS, instMs = 1 / renderDt, renderDt * 1000
@@ -3819,6 +3987,22 @@ local function startPerfAndCharLoops()
     end))
 
     local visAcc = 0
+    Core.trackCombat(RunService.Stepped:Connect(function()
+        if myGen ~= Runtime.Gen or not Config.Active then return end
+        if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
+    end))
+
+    local function onMoveKeyEvent(input)
+        if myGen ~= Runtime.Gen or not (Config.Active and Config.WalkSpeedEnabled) then return end
+        local kc = input.KeyCode
+        if kc == Enum.KeyCode.LeftShift or kc == Enum.KeyCode.RightShift or kc == Enum.KeyCode.LeftControl or kc == Enum.KeyCode.Space then
+            CharPhysics.stepWalkSpeed()
+            task.defer(CharPhysics.stepWalkSpeed)
+        end
+    end
+    Core.trackCombat(UIS.InputBegan:Connect(onMoveKeyEvent))
+    Core.trackCombat(UIS.InputEnded:Connect(onMoveKeyEvent))
+
     Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
         if myGen ~= Runtime.Gen or not Config.Active then return end
         Perf.realCyclesThisSec += 1
@@ -3829,6 +4013,9 @@ local function startPerfAndCharLoops()
 
         if Config.WalkOnWater then
             CharPhysics.stepWalkOnWater()
+        end
+        if Config.WalkSpeedEnabled then
+            CharPhysics.stepWalkSpeed()
         end
 
         if Config.KorbloxRight or Config.Headless then
@@ -3849,17 +4036,27 @@ local function startPerfAndCharLoops()
     Core.trackCombat(Player.CharacterAdded:Connect(function(newChar)
         CharPhysics.bodyVel = nil
         CharPhysics.bodyGyro = nil
+        CharPhysics.trackedHum = nil
         if myGen ~= Runtime.Gen or not Config.Active then return end
         task.defer(function()
             if Config.Active and myGen == Runtime.Gen then
+                if Config.WalkSpeedEnabled then CharPhysics.applyWalkSpeed() end
                 if Config.KorbloxRight then Visuals.applyKorblox(newChar) end
                 if Config.Headless then Visuals.applyHeadless(newChar) end
             end
         end)
+        if newChar then
+            Core.trackCombat(newChar.ChildAdded:Connect(function(child)
+                if myGen == Runtime.Gen and Config.Active and Config.WalkSpeedEnabled and child and child:IsA("Humanoid") then
+                    task.defer(CharPhysics.applyWalkSpeed)
+                end
+            end))
+        end
     end))
 end
 
 local function startCombatAndVisualSystems()
+    initPlayerCache()
     if not Runtime.FovDraw then
         Runtime.FovDraw = DrawLib.new(tonumber(Env.sneeky_fov_size) or 140, getTarget, true)
     else
@@ -3877,6 +4074,7 @@ local function startCombatAndVisualSystems()
 end
 
 local function stopCombatAndVisualSystems()
+    playerCacheLoopStarted = false
     for _, c in ipairs(Runtime.combatConns) do
         pcall(function() c:Disconnect() end)
     end
@@ -3895,6 +4093,7 @@ local function resetAllFeaturesToNormal()
     Perf.aiSchedulerMode = "Standard"
     pcall(CharPhysics.destroyFly)
     pcall(CharPhysics.setWalkOnWater, false)
+    pcall(CharPhysics.applyWalkSpeed)
     pcall(Perf.setDisable3DRender, false)
     pcall(Perf.setFPSBoost, false)
     pcall(Perf.setRemoveFog, false)
@@ -4522,7 +4721,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         createPerfNumberInput(P, "Cycle Rate (CPU Slice & Workers: 50% - 1000%)", "CycleRate", 50, 1000, false, Perf.applyCycleSettings)
     end
 
-    -- Misc Tab (Fly & Walk on Water Only — no Walk Speed or Char Size)
+    -- Misc Tab (Fly, Walk Speed & Walk on Water)
     do
         local P = Pages["Misc"]
         createStatusLabel(P, "Character Physics & Movement Overrides", Theme.CyberCyan, false, 9)
@@ -4530,10 +4729,16 @@ local function buildPlainHubUI(onRefresh, onKill)
             if not on then CharPhysics.destroyFly() end
         end)
         createPerfNumberInput(P, "Fly Speed (0 to Inf | Default: 80)", "FlySpeed", 0, nil, true)
+        createPerfToggle(P, "Misc", "Walk Speed (Persistent · Works With Shift/Run & Jump)", "WalkSpeedEnabled", function()
+            CharPhysics.applyWalkSpeed()
+        end)
+        createPerfNumberInput(P, "Walk Speed Value (0 to Inf | Default: 100)", "WalkSpeedValue", 0, nil, true, function()
+            if Config.WalkSpeedEnabled then CharPhysics.applyWalkSpeed() end
+        end)
         createPerfToggle(P, "Misc", "Walk on Water (Terrain & Ocean Surface)", "WalkOnWater", CharPhysics.setWalkOnWater)
     end
 
-    -- Settings Tab (UI Lifecycle Controls: Rescan, Refresh UI, Kill Switch)
+    -- Settings Tab (UI Lifecycle Controls: Integrated Refresh + Rescan Restart, Kill Switch)
     addStatusCard(
         Pages["Settings"],
         1,
@@ -4542,28 +4747,14 @@ local function buildPlainHubUI(onRefresh, onKill)
         Theme.CyberCyan
     )
 
-    local RescanLaunchBtn = UILib.new("TextButton", {
-        Size = UDim2.new(1, -6, 0, 30),
-        BackgroundColor3 = Color3.fromRGB(36, 24, 54),
-        Text = "🔍 Rescan the Entire Script, Server, and Games",
-        TextColor3 = Theme.CyberCyan,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        LayoutOrder = 2,
-        ZIndex = 4,
-    }, Pages["Settings"])
-    UILib.corner(RescanLaunchBtn, UDim.new(0, 7))
-    UILib.stroke(RescanLaunchBtn, Theme.CyberCyan, 1)
-    UILib.attachPressSpring(RescanLaunchBtn)
-
     local RefreshBtn = UILib.new("TextButton", {
         Size = UDim2.new(1, -6, 0, 30),
         BackgroundColor3 = Color3.fromRGB(48, 28, 74),
-        Text = "🔄 Refresh UI (Reload Clean)",
+        Text = "🔄 Refresh & Rescan Script (Full Error Recovery Restart)",
         TextColor3 = Theme.Text,
         Font = Enum.Font.GothamBold,
         TextSize = 10,
-        LayoutOrder = 3,
+        LayoutOrder = 2,
         ZIndex = 4,
     }, Pages["Settings"])
     UILib.corner(RefreshBtn, UDim.new(0, 7))
@@ -4577,7 +4768,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         TextColor3 = Theme.Text,
         Font = Enum.Font.GothamBold,
         TextSize = 10,
-        LayoutOrder = 4,
+        LayoutOrder = 3,
         ZIndex = 4,
     }, Pages["Settings"])
     UILib.corner(KillBtn, UDim.new(0, 7))
@@ -4642,14 +4833,6 @@ local function buildPlainHubUI(onRefresh, onKill)
     UILib.corner(YesBtn, UDim.new(0, 7))
     UILib.attachPressSpring(YesBtn)
 
-    RescanLaunchBtn.MouseButton1Click:Connect(function()
-        Core.playMeowSFX()
-        if UI.Main then UI.Main.Visible = false end
-        ThreatScanner.runLoadingScanner(function()
-            if UI.Main then UI.Main.Visible = true end
-        end, onKill)
-    end)
-
     RefreshBtn.MouseButton1Click:Connect(function()
         Core.playMeowSFX()
         task.spawn(onRefresh)
@@ -4696,13 +4879,16 @@ end
 local hardRefresh, destroyAll
 
 hardRefresh = function()
-    resetAllFeaturesToNormal()
-    stopCombatAndVisualSystems()
-    teardownUIOnly()
+    pcall(resetAllFeaturesToNormal)
+    pcall(stopCombatAndVisualSystems)
+    pcall(teardownUIOnly)
+    ThreatScanner.playerCache = {}
     Config.Active = true
     Config.Minimized = false
-    startCombatAndVisualSystems()
-    buildPlainHubUI(hardRefresh, destroyAll)
+    ThreatScanner.runLoadingScanner(function()
+        startCombatAndVisualSystems()
+        buildPlainHubUI(hardRefresh, destroyAll)
+    end, destroyAll)
 end
 
 destroyAll = function()
