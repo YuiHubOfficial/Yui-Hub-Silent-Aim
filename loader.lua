@@ -1169,7 +1169,6 @@ local ThreatScanner = {
     engineProfile = {
         combatType = "Detecting...",
         hasActiveCast = false,
-        hasWarfareTycoon = false,
         hasFastCast = false,
         hasACS = false,
         hasGunSystem = false,
@@ -1238,22 +1237,16 @@ do
         local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem")
         local fcr = (bfs and bfs:FindFirstChild("FastCastRedux")) or ReplicatedStorage:FindFirstChild("FastCastRedux", true)
         local acMod = fcr and fcr:FindFirstChild("ActiveCast")
-        local rsModules = ReplicatedStorage:FindFirstChild("Modules")
-        local wfProj = rsModules and rsModules:FindFirstChild("Projectile")
-        local wfDetector = wfProj and wfProj:FindFirstChild("BulletHitDetector")
         local acsEngine = ReplicatedStorage:FindFirstChild("ACS_Engine") or workspace:FindFirstChild("ACS_WorkSpace", true)
         local gunSys = ReplicatedStorage:FindFirstChild("WeaponsSystem") or ReplicatedStorage:FindFirstChild("GunSystem") or ReplicatedStorage:FindFirstChild("Remotes")
 
         ep.hasActiveCast = (acMod ~= nil)
-        ep.hasWarfareTycoon = (wfDetector ~= nil)
         ep.hasFastCast = (fcr ~= nil)
         ep.hasACS = (acsEngine ~= nil)
         ep.hasGunSystem = (gunSys ~= nil)
 
         if ep.hasActiveCast then
             ep.combatType = "War Tycoon — FastCastRedux / ActiveCast (Head-Only + Wallbang)"
-        elseif ep.hasWarfareTycoon then
-            ep.combatType = "Warfare Tycoon — BulletHitDetector + ACS CreateBullet (Head-Only + Wallbang)"
         elseif ep.hasACS then
             ep.combatType = "ACS Engine (Universal Raycast / Visuals)"
         elseif ep.hasFastCast then
@@ -2094,15 +2087,15 @@ do
                 },
                 {
                     "[5/10] Fingerprinting Game Combat & Physics Engine...",
-                    (ep.hasActiveCast or ep.hasWarfareTycoon) and "PERFECT" or "PARTIAL",
+                    ep.hasActiveCast and "PERFECT" or "PARTIAL",
                     "Combat Architecture Detection",
                     ep.combatType,
                 },
                 {
                     "[6/10] Arming Closest-Player Silent Aim, FOV & Wallbang...",
-                    ((ep.hasActiveCast or ep.hasWarfareTycoon) and hasHook) and "PERFECT" or "PARTIAL",
+                    (ep.hasActiveCast and hasHook) and "PERFECT" or "PARTIAL",
                     "Silent Aim + Wallcheck + Wallbang",
-                    M.fmtStr("Closest-in-FOV Head-Only | Wallbang=%s | ActiveCast=%s | Warfare=%s", tostring(Env.sneeky_wallbang), tostring(ep.hasActiveCast), tostring(ep.hasWarfareTycoon)),
+                    M.fmtStr("Closest-in-FOV Head-Only | Wallbang=%s | ActiveCast=%s", tostring(Env.sneeky_wallbang), tostring(ep.hasActiveCast)),
                 },
                 {
                     "[7/10] Initializing Zero-Lag ESP & Client Visuals...",
@@ -2349,17 +2342,9 @@ local function refreshRayFilter(char)
     if (now - lastFilterRefresh) >= 2.0 or #cachedFilterList == 0 then
         lastFilterRefresh = now
         local list = {char}
-        local cam = workspace.CurrentCamera
-        if cam then
-            list[#list + 1] = cam
-        end
         local lps = workspace:FindFirstChild("LocalPartStorage")
         if lps then
             list[#list + 1] = lps
-        end
-        local shells = workspace:FindFirstChild("CosmeticShellsFolder")
-        if shells then
-            list[#list + 1] = shells
         end
         local gs = workspace:FindFirstChild("Game Systems")
         if gs then
@@ -2396,37 +2381,17 @@ local function isVisible(part, origin)
 
     refreshRayFilter(char)
 
-    local targetPos = part.Position
-    local targetModel = part.Parent
-    local curOrigin = origin
-
-    for _ = 1, 6 do
-        local dir = targetPos - curOrigin
-        local mag = dir.Magnitude
-        if mag <= 0.05 then
-            return true, nil
-        end
-        local result = workspace:Raycast(curOrigin, dir, rp)
-        if not result then
-            return true, nil
-        end
-
-        local hitInst = result.Instance
-        local isPassthrough = (hitInst:GetAttribute("BulletPassthrough") == true)
-            or (not hitInst.CanCollide)
-            or (hitInst:FindFirstAncestorOfClass("Accessory") ~= nil)
-            or (hitInst:FindFirstAncestorOfClass("Tool") ~= nil)
-
-        if isPassthrough then
-            curOrigin = result.Position + (dir / mag) * 0.05
-        elseif targetModel and hitInst:IsDescendantOf(targetModel) then
-            return true, hitInst
-        else
-            return false, hitInst
-        end
+    local dir = part.Position - origin
+    local result = workspace:Raycast(origin, dir, rp)
+    if not result then
+        return true, nil
     end
 
-    return false, nil
+    if part.Parent and result.Instance:IsDescendantOf(part.Parent) then
+        return true, result.Instance
+    end
+
+    return false, result.Instance
 end
 
 local function getAimScreenCenter(cam)
@@ -2765,404 +2730,82 @@ local wbFilterTable = {nil}
 local function wbSharedPierceFn(_, rayResult)
     local hitInst = rayResult and rayResult.Instance
     local th = wbActiveTargetHead
-    if hitInst and th and (hitInst == th or hitInst:IsDescendantOf(th)) then
-        return false
-    end
-    return true
-end
-
-local function wbHeadOnlyNoWallbangPierceFn(_, rayResult)
-    local hitInst = rayResult and rayResult.Instance
-    if not hitInst then return false end
-    local th = wbActiveTargetHead
-    if th and (hitInst == th or hitInst:IsDescendantOf(th)) then
-        return false
-    end
-    local tc = wbActiveTargetChar
-    if tc and (hitInst == tc or hitInst:IsDescendantOf(tc)) then
-        return true
-    end
-    return false
-end
-
-local function restorePacketDefaults(castDataPacket, caster)
-    if type(castDataPacket) == "table" then
-        if castDataPacket.__yuiOrigParams ~= nil then
-            pcall(function()
-                castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
-            end)
-        end
-        if castDataPacket.__yuiOrigPierce ~= nil then
-            pcall(function()
-                castDataPacket.CanPierceFunction = (castDataPacket.__yuiOrigPierce ~= false) and castDataPacket.__yuiOrigPierce or nil
-            end)
-        end
-        if castDataPacket.__yuiOrigMaxDist ~= nil then
-            pcall(function()
-                castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
-            end)
-        end
-        if castDataPacket.__yuiOrigAccel ~= nil then
-            pcall(function()
-                castDataPacket.Acceleration = (castDataPacket.__yuiOrigAccel ~= false) and castDataPacket.__yuiOrigAccel or nil
-            end)
+    if hitInst and th then
+        if hitInst == th or (wbActiveTargetChar and hitInst:IsDescendantOf(wbActiveTargetChar) and (hitInst.Name == "Head" or hitInst == th)) then
+            return false
         end
     end
-    if type(caster) == "table" and type(caster.RayInfo) == "table" then
-        if caster.__yuiOrigParams ~= nil then
-            pcall(function()
-                caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
-            end)
-        end
-        if caster.__yuiOrigPierce ~= nil then
-            pcall(function()
-                caster.RayInfo.CanPierceCallback = (caster.__yuiOrigPierce ~= false) and caster.__yuiOrigPierce or nil
-            end)
-        end
-    end
-end
-
-local wfBulletDetector = nil
-local wfInstantProxy = nil
-local wfRayParams = RaycastParams.new()
-wfRayParams.FilterType = Enum.RaycastFilterType.Exclude
-wfRayParams.IgnoreWater = true
-
-local function getWarfareUpvalues(fn)
-    if type(debug) == "table" and type(debug.getupvalues) == "function" then
-        return debug.getupvalues(fn)
-    end
-    if type(getupvalues) == "function" then
-        return getupvalues(fn)
-    end
-    return nil
-end
-
-local function getWarfareCreateBullet()
-    if type(getsenv) ~= "function" then return nil end
-    local char = Player.Character
-    if not char then return nil end
-    local client = char:FindFirstChild("ACS_Client")
-    local framework = client and client:FindFirstChild("ACS_Framework")
-    if not framework then return nil end
-    local okEnv, env = pcall(getsenv, framework)
-    if not okEnv or type(env) ~= "table" or type(env.Shoot) ~= "function" then return nil end
-    local okUp, shootUp = pcall(getWarfareUpvalues, env.Shoot)
-    if not okUp or type(shootUp) ~= "table" then return nil end
-    return shootUp[14]
-end
-
-local function tryInstallWarfareHook()
-    if not Config.Active or not wfBulletDetector then return false end
-    if type(hookfunction) ~= "function" then return false end
-    local candidate = getWarfareCreateBullet()
-    if type(candidate) ~= "function" then return false end
-    if candidate == Env.__YUI_WF_HOOKED_FN then
-        Runtime.HookStatus = "Warfare Tycoon Hooked (Head-Only Redirect + Wallbang)"
-        return true
-    end
-    local okUp, cUp = pcall(getWarfareUpvalues, candidate)
-    if not okUp or type(cUp) ~= "table" or cUp[6] ~= Player.Character or cUp[17] ~= Player then
-        return false
-    end
-
-    if Env.__YUI_WF_HOOKED_FN and type(restorefunction) == "function" then
-        pcall(restorefunction, Env.__YUI_WF_HOOKED_FN)
-        Env.__YUI_WF_HOOKED_FN = nil
-    end
-
-    local origCreate
-    origCreate = clonefunction(hookfunction(candidate, newcclosure(function(ads)
-        local handler = Env.__YUI_WF_HANDLER
-        if handler then
-            return handler(origCreate, ads)
-        end
-        return origCreate(ads)
-    end)))
-
-    Env.__YUI_WF_HOOKED_FN = candidate
-    Runtime.HookStatus = "Warfare Tycoon Hooked (Head-Only Redirect + Wallbang)"
-    return true
-end
-
-local function setupWarfareTycoonBulletHook(wfDetectorMod)
-    local okDet, det = pcall(require, wfDetectorMod)
-    if not okDet or type(det) ~= "table" or type(det.onHit) ~= "function" or type(det.canRayPierce) ~= "function" then
-        Runtime.HookStatus = "Failed to require Warfare BulletHitDetector"
-        return false
-    end
-    wfBulletDetector = det
-
-    if not (wfInstantProxy and wfInstantProxy.Parent ~= nil) then
-        if not wfInstantProxy then
-            wfInstantProxy = Instance.new("Part")
-            wfInstantProxy.Name = "YuiWarfareImpact"
-        end
-    end
-
-    Env.__YUI_WF_HANDLER = function(originalCreate, ads)
-        if not (Config.Active and Env.sneeky_silent_aim) then
-            return originalCreate(ads)
-        end
-
-        local okUp, up = pcall(getWarfareUpvalues, originalCreate)
-        if not okUp or type(up) ~= "table" then
-            return originalCreate(ads)
-        end
-
-        local viewmodel, config, tool, character, ignoreObj, statsMod, serializer, events =
-            up[2], up[3], up[4], up[6], up[7], up[8], up[18], up[19]
-
-        if type(config) ~= "table" or not tool or character ~= Player.Character or config.Type ~= "Gun"
-            or (config.CustomShellType and config.CustomShellType ~= "Bullet")
-            or character:GetAttribute("Powerup_RocketBullets") then
-            return originalCreate(ads)
-        end
-
-        local cam = workspace.CurrentCamera
-        if not cam then
-            return originalCreate(ads)
-        end
-
-        local muzzle = viewmodel and viewmodel:FindFirstChild("Handle")
-        muzzle = muzzle and muzzle:FindFirstChild("Muzzle")
-        if not ads and not (muzzle and muzzle:IsA("BasePart")) then
-            return originalCreate(ads)
-        end
-
-        local origin = (ads and cam.CFrame.Position) or muzzle.WorldCFrame.Position
-        local getter = Env.__YUI_SILENT_GET_TARGET
-        local targetHead, _, targetChar = getter and getter(origin, true)
-        if not targetHead or not targetHead.Parent then
-            return originalCreate(ads)
-        end
-
-        local rel = targetHead.Position - origin
-        local dist = rel.Magnitude
-        if dist < 0.001 then
-            return originalCreate(ads)
-        end
-        local direction = rel / dist
-
-        local shellType = config.CustomShellType or "Bullet"
-        local localShell = ads and "Invisible" or config.CustomShellName
-        local maxDist = M.max(tonumber(config.ShellMaxDist) or 7000, dist + 500)
-        local data = {
-            weaponName              = tool.Name,
-            bulletID                = Player.Name .. tostring(Player.UserId) .. tostring(tick()) .. tostring(math.random(111, 999)) .. tostring(math.random(111, 999)),
-            maxPenetrationCount     = config.maxPenetrationCount or 3,
-            currentPenetrationCount = 0,
-            penetrationMultiplier   = config.penetrationMultiplier or 0.8,
-            shellType               = shellType,
-            shellName               = config.CustomShellName,
-            localShellName          = localShell,
-            shellSpeed              = tonumber(config.MuzzleVelocity) or 300,
-            shellMaxDist            = maxDist,
-            filterDescendants       = {character, ignoreObj},
-            origin                  = origin,
-        }
-        if statsMod and type(statsMod.stat) == "function" then
-            local okCrit, critChance = pcall(statsMod.stat, "CritChance", 0)
-            if okCrit and type(critChance) == "number" and math.random() < critChance then
-                data.crit = true
-            end
-        end
-
-        local sb = events and events:FindFirstChild("ServerBullet")
-        if sb then
-            sb:FireServer(origin, direction, serializer.ToArray(data))
-        end
-
-        local wallbangOn = (Env.sneeky_wallbang == true)
-        local wallcheckOn = (Env.sneeky_wallcheck == true)
-        local detRef = wfBulletDetector
-        local proxyRef = wfInstantProxy
-
-        task.defer(function()
-            if not (Config.Active and targetHead and targetHead.Parent and detRef) then return end
-            if wallbangOn or wallcheckOn or isVisible(targetHead, origin) then
-                pcall(detRef.onHit, Player, targetHead, targetHead.Position, proxyRef, data)
-                return
-            end
-
-            -- Manual wallcheck OFF + wallbang OFF fallback: let native penetration stop on solid cover
-            local excluded = {character, ignoreObj, cam}
-            local shells = workspace:FindFirstChild("CosmeticShellsFolder")
-            if shells then excluded[#excluded + 1] = shells end
-            local rayVec = direction * maxDist
-
-            for _ = 1, 24 do
-                wfRayParams.FilterDescendantsInstances = excluded
-                local hit = workspace:Raycast(origin, rayVec, wfRayParams)
-                if not hit or not hit.Instance then break end
-                local hitPart = hit.Instance
-                if hitPart == targetHead or hitPart:IsDescendantOf(targetHead) then
-                    pcall(detRef.onHit, Player, targetHead, hit.Position, proxyRef, data, hit)
-                    break
-                end
-                if targetChar and hitPart:IsDescendantOf(targetChar) then
-                    excluded[#excluded + 1] = hitPart
-                    continue
-                end
-                local before = data.currentPenetrationCount or 0
-                local okP, pierces = pcall(detRef.canRayPierce, Player, hitPart, data)
-                local after = data.currentPenetrationCount or 0
-                if not okP or after > before then break end
-                if not pierces then
-                    pcall(detRef.onHit, Player, hitPart, hit.Position, proxyRef, data, hit)
-                    break
-                end
-                excluded[#excluded + 1] = hitPart
-            end
-        end)
-
-        return nil
-    end
-
-    tryInstallWarfareHook()
-    local wfGen = Runtime.Gen
-    task.spawn(function()
-        while Config.Active and wfGen == Runtime.Gen do
-            if not getWarfareCreateBullet() or getWarfareCreateBullet() ~= Env.__YUI_WF_HOOKED_FN then
-                pcall(tryInstallWarfareHook)
-            end
-            task.wait(1.0)
-        end
-    end)
-
-    local function bindWarfareCharWatcher(ch)
-        if not ch then return end
-        Core.trackCombat(ch.ChildAdded:Connect(function(child)
-            if Config.Active and wfGen == Runtime.Gen and child and (child:IsA("Tool") or child.Name == "ACS_Client") then
-                task.defer(tryInstallWarfareHook)
-            end
-        end))
-    end
-    if Player.Character then bindWarfareCharWatcher(Player.Character) end
-    Core.trackCombat(Player.CharacterAdded:Connect(function(newCh)
-        task.defer(tryInstallWarfareHook)
-        bindWarfareCharWatcher(newCh)
-    end))
-
     return true
 end
 
 local function setupWarTycoonBulletHook()
-    local rsModules = ReplicatedStorage:FindFirstChild("Modules")
-    local wfProj = rsModules and rsModules:FindFirstChild("Projectile")
-    local wfDetMod = wfProj and wfProj:FindFirstChild("BulletHitDetector")
-    if wfDetMod then
-        local okWf = setupWarfareTycoonBulletHook(wfDetMod)
-        if okWf then return true end
-    end
-
+    local inAcHandler = false
     Env.__YUI_AC_HANDLER = function(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
+        if inAcHandler then
+            return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
+        end
+        inAcHandler = true
+
         local getter = Env.__YUI_SILENT_GET_TARGET
-        local c, _, cChar = getter and getter(origin, true)
-        if c then
-            local headPos = c.Position
-            local headVel = c.AssemblyLinearVelocity
-            if headVel then
-                local spd = headVel.Magnitude
-                if spd > 1.5 and spd < 500 then
-                    local frameDt = M.clamp((Telemetry.liveFrameMs or 16.6) * 0.0008, 0.003, 0.018)
-                    local lead = headVel * frameDt
-                    local leadMag = lead.Magnitude
-                    if leadMag > 0.45 then
-                        lead = lead * (0.45 / leadMag)
-                    end
-                    headPos = headPos + lead
-                end
-            end
-
-            local dir = headPos - origin
-            local dist = dir.Magnitude
-            local unitDir = dist > 0.001 and (dir / dist) or direction
-            local useHeadIncludeParams = (Env.sneeky_wallbang or Env.sneeky_wallcheck)
-            wbActiveTargetHead = c
-            wbActiveTargetChar = cChar or c.Parent
-
-            if type(castDataPacket) == "table" then
-                if castDataPacket.__yuiOrigParams == nil then
-                    castDataPacket.__yuiOrigParams = castDataPacket.RaycastParams or false
-                end
-                if castDataPacket.__yuiOrigPierce == nil then
-                    castDataPacket.__yuiOrigPierce = castDataPacket.CanPierceFunction or false
-                end
-                if castDataPacket.__yuiOrigMaxDist == nil then
-                    castDataPacket.__yuiOrigMaxDist = castDataPacket.MaxDistance or false
-                end
-                if castDataPacket.__yuiOrigAccel == nil then
-                    castDataPacket.__yuiOrigAccel = castDataPacket.Acceleration or false
-                end
-                pcall(function()
-                    castDataPacket.Acceleration = Vector3.zero
-                    if useHeadIncludeParams then
-                        wbFilterTable[1] = c
-                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
-                        castDataPacket.RaycastParams = wbSharedParams
-                        castDataPacket.CanPierceFunction = wbSharedPierceFn
-                        if type(castDataPacket.MaxDistance) == "number" and castDataPacket.MaxDistance < (dist + 250) then
-                            castDataPacket.MaxDistance = dist + 500
-                        end
-                    else
-                        if castDataPacket.__yuiOrigParams ~= nil then
-                            castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
-                        end
-                        castDataPacket.CanPierceFunction = wbHeadOnlyNoWallbangPierceFn
-                        if castDataPacket.__yuiOrigMaxDist ~= nil then
-                            castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
-                        end
-                    end
-                end)
-            end
-
-            if type(caster) == "table" and type(caster.RayInfo) == "table" then
-                if caster.__yuiOrigParams == nil then
-                    caster.__yuiOrigParams = caster.RayInfo.Parameters or false
-                end
-                if caster.__yuiOrigPierce == nil then
-                    caster.__yuiOrigPierce = caster.RayInfo.CanPierceCallback or false
-                end
-                pcall(function()
-                    if useHeadIncludeParams then
-                        wbFilterTable[1] = c
-                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
-                        caster.RayInfo.Parameters = wbSharedParams
-                        caster.RayInfo.CanPierceCallback = wbSharedPierceFn
-                    else
-                        if caster.__yuiOrigParams ~= nil then
-                            caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
-                        end
-                        caster.RayInfo.CanPierceCallback = wbHeadOnlyNoWallbangPierceFn
-                    end
-                end)
-            end
-
-            local castObj = oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
-            if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
-                pcall(function()
-                    if useHeadIncludeParams then
-                        wbFilterTable[1] = c
-                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
-                        castObj.RayInfo.Parameters = wbSharedParams
-                        castObj.RayInfo.CanPierceCallback = wbSharedPierceFn
-                        if type(castObj.RayInfo.MaxDistance) == "number" and castObj.RayInfo.MaxDistance < (dist + 250) then
-                            castObj.RayInfo.MaxDistance = dist + 500
-                        end
-                    else
-                        castObj.RayInfo.CanPierceCallback = wbHeadOnlyNoWallbangPierceFn
-                    end
-                end)
-            end
-            return castObj
+        local okG, c, _, cChar = false, nil, nil, nil
+        if getter then
+            okG, c, _, cChar = pcall(getter, origin, true)
+            if not okG then c = nil end
         end
 
-        restorePacketDefaults(castDataPacket, caster)
+        if c then
+            local dir = c.Position - origin
+            local dist = dir.Magnitude
+            local unitDir = dist > 0.001 and (dir / dist) or direction
+
+            if Env.sneeky_wallbang then
+                wbActiveTargetHead = c
+                wbActiveTargetChar = cChar or c.Parent or c
+                wbFilterTable[1] = wbActiveTargetChar
+                wbSharedParams.FilterDescendantsInstances = wbFilterTable
+
+                local hasOrigParams, origParams = false, nil
+                local hasOrigPierce, origPierce = false, nil
+                if type(castDataPacket) == "table" then
+                    hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
+                    hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
+                    pcall(function()
+                        castDataPacket.RaycastParams = wbSharedParams
+                        castDataPacket.CanPierceFunction = wbSharedPierceFn
+                    end)
+                end
+
+                local okCast, castObj = pcall(oldFn, caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+
+                if type(castDataPacket) == "table" then
+                    pcall(function()
+                        if hasOrigParams then castDataPacket.RaycastParams = origParams end
+                        if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
+                    end)
+                end
+
+                inAcHandler = false
+                if okCast and type(castObj) == "table" and type(castObj.RayInfo) == "table" then
+                    pcall(function()
+                        castObj.RayInfo.Parameters = wbSharedParams
+                        castObj.RayInfo.CanPierceCallback = wbSharedPierceFn
+                    end)
+                end
+                if okCast then
+                    return castObj
+                end
+                return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+            end
+
+            inAcHandler = false
+            return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+        end
+
+        inAcHandler = false
         return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
     end
 
-    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 5 then
+    if Env.__YUI_WT_HOOKED then
         Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
         return true
     end
@@ -3195,7 +2838,6 @@ local function setupWarTycoonBulletHook()
     end)))
 
     Env.__YUI_WT_HOOKED = true
-    Env.__YUI_WT_HOOK_VER = 5
     Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
     return true
 end
