@@ -869,7 +869,7 @@ do
             while Config.Active and myGen == Runtime.Gen and UI.Main and UI.Main.Parent do
                 local vis = UI.Main.Visible
                 local mainVis = vis and not Config.Minimized
-                local waitDt = Config.ScriptZeroLag and (mainVis and 0.10 or 0.30) or (mainVis and 0.055 or (vis and 0.09 or 0.14))
+                local waitDt = Config.ScriptZeroLag and (mainVis and 0.12 or 0.45) or (mainVis and 0.055 or (vis and 0.09 or 0.14))
                 t += waitDt
                 local baseRot = (t * 165) % 360
                 if vis then
@@ -2250,7 +2250,7 @@ local function refreshPlayerCacheEntry(plr)
         entry.head = char:FindFirstChild("Head")
         entry.root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
         entry.ff = char:FindFirstChildOfClass("ForceField")
-        entry.targetPart = entry.head or char.PrimaryPart or entry.root
+        entry.targetPart = entry.head
     else
         entry.hum = nil
         entry.head = nil
@@ -2261,28 +2261,35 @@ local function refreshPlayerCacheEntry(plr)
     return entry
 end
 
+local function bindCharCacheSignals(plr, newChar)
+    if not newChar then return end
+    local childAddConn, childRemConn
+    childAddConn = Core.trackCombat(newChar.ChildAdded:Connect(function(child)
+        if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
+            refreshPlayerCacheEntry(plr)
+        end
+    end))
+    childRemConn = Core.trackCombat(newChar.ChildRemoved:Connect(function(child)
+        if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
+            refreshPlayerCacheEntry(plr)
+        end
+    end))
+    Core.trackCombat(newChar.AncestryChanged:Connect(function(_, parent)
+        if not parent then
+            if childAddConn then pcall(function() childAddConn:Disconnect() end) end
+            if childRemConn then pcall(function() childRemConn:Disconnect() end) end
+        end
+    end))
+end
+
 local function hookPlayerCache(plr)
     refreshPlayerCacheEntry(plr)
+    if plr.Character then
+        bindCharCacheSignals(plr, plr.Character)
+    end
     Core.trackCombat(plr.CharacterAdded:Connect(function(newChar)
         refreshPlayerCacheEntry(plr)
-        if not newChar then return end
-        local childAddConn, childRemConn
-        childAddConn = Core.trackCombat(newChar.ChildAdded:Connect(function(child)
-            if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
-                refreshPlayerCacheEntry(plr)
-            end
-        end))
-        childRemConn = Core.trackCombat(newChar.ChildRemoved:Connect(function(child)
-            if child and (child:IsA("ForceField") or child:IsA("Humanoid") or child.Name == "Head" or child.Name == "HumanoidRootPart") then
-                refreshPlayerCacheEntry(plr)
-            end
-        end))
-        Core.trackCombat(newChar.AncestryChanged:Connect(function(_, parent)
-            if not parent then
-                if childAddConn then pcall(function() childAddConn:Disconnect() end) end
-                if childRemConn then pcall(function() childRemConn:Disconnect() end) end
-            end
-        end))
+        bindCharCacheSignals(plr, newChar)
     end))
     Core.trackCombat(plr.CharacterRemoving:Connect(function()
         local entry = PlayerCache[plr]
@@ -2315,7 +2322,7 @@ local function initPlayerCache()
             for _, plr in ipairs(Players:GetPlayers()) do
                 refreshPlayerCacheEntry(plr)
             end
-            task.wait(0.25)
+            task.wait(1.5)
         end
     end)
 end
@@ -2380,7 +2387,7 @@ local function isVisible(part, origin)
         return true, nil
     end
 
-    if result.Instance:IsDescendantOf(part.Parent) then
+    if part.Parent and result.Instance:IsDescendantOf(part.Parent) then
         return true, result.Instance
     end
 
@@ -2409,7 +2416,7 @@ local function getTarget(origin, forceFresh)
 
     local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
     local now = M.clock()
-    if doWallcheck and not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 1.5 and (now - cachedTargetT) < 0.015 then
+    if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 2.0 and (now - cachedTargetT) < 0.016 then
         if not cachedTargetPart then
             return nil, nil, nil
         end
@@ -2420,7 +2427,9 @@ local function getTarget(origin, forceFresh)
     end
 
     local refPos = getAimScreenCenter(cam)
+    local refPosX, refPosY = refPos.X, refPos.Y
     local fovRadius = tonumber(Env.sneeky_fov_size) or 140
+    local fovRadiusSq = (fovRadius == math.huge) and math.huge or (fovRadius * fovRadius)
     local myEntry = PlayerCache[Player]
     local myRoot = myEntry and (myEntry.root or myEntry.head)
     local playerRefPos = (myRoot and myRoot.Position) or origin
@@ -2429,7 +2438,7 @@ local function getTarget(origin, forceFresh)
     local cPlr = nil
     local cChar = nil
     local bestWorldDist = math.huge
-    local bestScreenDist = fovRadius
+    local bestScreenDistSq = fovRadiusSq
 
     for plr, entry in pairs(PlayerCache) do
         if plr == Player then continue end
@@ -2440,38 +2449,30 @@ local function getTarget(origin, forceFresh)
         local hum = entry.hum
         if hum and hum.Health <= 0 then continue end
 
-        local tPart = entry.targetPart
-        if not tPart or not tPart.Parent then continue end
+        local head = entry.head
+        if not head or not head.Parent then continue end
 
-        local pos, onScreen = cam:WorldToViewportPoint(tPart.Position)
+        local pos, onScreen = cam:WorldToViewportPoint(head.Position)
         if not onScreen or pos.Z <= 0 then continue end
 
-        local screenDist = (Vector2.new(pos.X, pos.Y) - refPos).Magnitude
-        if screenDist > fovRadius then continue end
+        local dx = pos.X - refPosX
+        local dy = pos.Y - refPosY
+        local screenDistSq = dx * dx + dy * dy
+        if screenDistSq > fovRadiusSq then continue end
 
-        local worldDist = (tPart.Position - playerRefPos).Magnitude
+        local worldDist = (head.Position - playerRefPos).Magnitude
         if worldDist > (bestWorldDist + 6) then continue end
 
-        if doWallcheck then
-            local v, nTPart = isVisible(tPart, origin)
-            if not v then
-                local fallbackPart = entry.root
-                if fallbackPart and fallbackPart ~= tPart and fallbackPart.Parent then
-                    v, nTPart = isVisible(fallbackPart, origin)
-                end
-                if not v then continue end
-            end
-            if nTPart then
-                tPart = nTPart
-            end
+        if doWallcheck and not isVisible(head, origin) then
+            continue
         end
 
-        if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDist < bestScreenDist) then
-            cPart = tPart
+        if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDistSq < bestScreenDistSq) then
+            cPart = head
             cPlr = plr
             cChar = char
             bestWorldDist = worldDist
-            bestScreenDist = screenDist
+            bestScreenDistSq = screenDistSq
         end
     end
 
@@ -2498,6 +2499,10 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     self.lastGreen = nil
     self.lastPosX = -1
     self.lastPosY = -1
+    self.lastFromX = -1
+    self.lastFromY = -1
+    self.lastToX = -1
+    self.lastToY = -1
 
     if DrawingImmediate then
         self.signal = DrawingImmediate.GetPaint(1)
@@ -2508,7 +2513,7 @@ function DrawLib.new(sFOV, tFunc, mCenter)
         self.fov.Thickness = 1
         self.fov.Transparency = 1
         self.fov.Filled = false
-        self.fov.NumSides = 64
+        self.fov.NumSides = 48
         self.fov.Visible = self.on
 
         self.line = Drawing.new("Line")
@@ -2600,7 +2605,7 @@ function DrawLib.new(sFOV, tFunc, mCenter)
             else
                 set = false
             end
-            DrawingImmediate.Circle(pos, renderRadius, cSet(set), 1, 64, 1)
+            DrawingImmediate.Circle(pos, renderRadius, cSet(set), 1, 48, 1)
         end
     end) or RunService.RenderStepped:Connect(function()
         local cam = workspace.CurrentCamera
@@ -2639,17 +2644,25 @@ function DrawLib.new(sFOV, tFunc, mCenter)
                     local p, onScreen = cam:WorldToViewportPoint(cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position))
                     if onScreen then
                         p = Vector2.new(p.X, p.Y)
-                        if self.p then
-                            local npos = (pos + p) / 2
-                            local l = (pos - p).Magnitude
-                            local a = math.atan2(p.Y - pos.Y, p.X - pos.X)
+                        if (not self.line.Visible)
+                            or M.abs(p.X - self.lastToX) >= 0.5 or M.abs(p.Y - self.lastToY) >= 0.5
+                            or M.abs(pos.X - self.lastFromX) >= 0.5 or M.abs(pos.Y - self.lastFromY) >= 0.5 then
+                            self.lastFromX = pos.X
+                            self.lastFromY = pos.Y
+                            self.lastToX = p.X
+                            self.lastToY = p.Y
+                            if self.p then
+                                local npos = (pos + p) / 2
+                                local l = (pos - p).Magnitude
+                                local a = math.atan2(p.Y - pos.Y, p.X - pos.X)
 
-                            self.line.Position = UDim2.fromOffset(npos.X, npos.Y)
-                            self.line.Size = UDim2.fromOffset(l, 0)
-                            self.line.Rotation = math.deg(a)
-                        else
-                            self.line.From = pos
-                            self.line.To = p
+                                self.line.Position = UDim2.fromOffset(npos.X, npos.Y)
+                                self.line.Size = UDim2.fromOffset(l, 0)
+                                self.line.Rotation = math.deg(a)
+                            else
+                                self.line.From = pos
+                                self.line.To = p
+                            end
                         end
                         if not self.line.Visible then self.line.Visible = true end
                         cSet(true)
@@ -2710,16 +2723,68 @@ wbSharedParams.FilterType = Enum.RaycastFilterType.Include
 wbSharedParams.IgnoreWater = true
 wbSharedParams.RespectCanCollide = false
 
-local wbActiveTargetModel = nil
+local wbActiveTargetHead = nil
+local wbActiveTargetChar = nil
 local wbFilterTable = {nil}
 
 local function wbSharedPierceFn(_, rayResult)
     local hitInst = rayResult and rayResult.Instance
-    local tm = wbActiveTargetModel
-    if hitInst and tm and (hitInst == tm or hitInst:IsDescendantOf(tm)) then
+    local th = wbActiveTargetHead
+    if hitInst and th and (hitInst == th or hitInst:IsDescendantOf(th)) then
         return false
     end
     return true
+end
+
+local function wbHeadOnlyNoWallbangPierceFn(_, rayResult)
+    local hitInst = rayResult and rayResult.Instance
+    if not hitInst then return false end
+    local th = wbActiveTargetHead
+    if th and (hitInst == th or hitInst:IsDescendantOf(th)) then
+        return false
+    end
+    local tc = wbActiveTargetChar
+    if tc and (hitInst == tc or hitInst:IsDescendantOf(tc)) then
+        return true
+    end
+    return false
+end
+
+local function restorePacketDefaults(castDataPacket, caster)
+    if type(castDataPacket) == "table" then
+        if castDataPacket.__yuiOrigParams ~= nil then
+            pcall(function()
+                castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
+            end)
+        end
+        if castDataPacket.__yuiOrigPierce ~= nil then
+            pcall(function()
+                castDataPacket.CanPierceFunction = (castDataPacket.__yuiOrigPierce ~= false) and castDataPacket.__yuiOrigPierce or nil
+            end)
+        end
+        if castDataPacket.__yuiOrigMaxDist ~= nil then
+            pcall(function()
+                castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
+            end)
+        end
+        if castDataPacket.__yuiOrigAccel ~= nil then
+            pcall(function()
+                castDataPacket.Acceleration = (castDataPacket.__yuiOrigAccel ~= false) and castDataPacket.__yuiOrigAccel or nil
+            end)
+        end
+    end
+    if type(caster) == "table" and type(caster.RayInfo) == "table" then
+        if caster.__yuiOrigParams ~= nil then
+            pcall(function()
+                caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
+            end)
+        end
+        if caster.__yuiOrigPierce ~= nil then
+            pcall(function()
+                caster.RayInfo.CanPierceCallback = (caster.__yuiOrigPierce ~= false) and caster.__yuiOrigPierce or nil
+            end)
+        end
+    end
 end
 
 local function setupWarTycoonBulletHook()
@@ -2727,106 +2792,110 @@ local function setupWarTycoonBulletHook()
         local getter = Env.__YUI_SILENT_GET_TARGET
         local c, _, cChar = getter and getter(origin, true)
         if c then
-            local dir = c.Position - origin
+            local headPos = c.Position
+            local headVel = c.AssemblyLinearVelocity
+            if headVel then
+                local spd = headVel.Magnitude
+                if spd > 1.5 and spd < 500 then
+                    local frameDt = M.clamp((Telemetry.liveFrameMs or 16.6) * 0.0008, 0.003, 0.018)
+                    local lead = headVel * frameDt
+                    local leadMag = lead.Magnitude
+                    if leadMag > 0.45 then
+                        lead = lead * (0.45 / leadMag)
+                    end
+                    headPos = headPos + lead
+                end
+            end
+
+            local dir = headPos - origin
             local dist = dir.Magnitude
             local unitDir = dist > 0.001 and (dir / dist) or direction
-            local targetModel = cChar or c:FindFirstAncestorOfClass("Model") or c.Parent or c
-            if Env.sneeky_wallbang then
-                wbActiveTargetModel = targetModel
-                wbFilterTable[1] = targetModel
-                wbSharedParams.FilterDescendantsInstances = wbFilterTable
+            local useHeadIncludeParams = (Env.sneeky_wallbang or Env.sneeky_wallcheck)
+            wbActiveTargetHead = c
+            wbActiveTargetChar = cChar or c.Parent
 
-                if type(castDataPacket) == "table" then
-                    if castDataPacket.__yuiOrigParams == nil then
-                        castDataPacket.__yuiOrigParams = castDataPacket.RaycastParams or false
-                    end
-                    if castDataPacket.__yuiOrigPierce == nil then
-                        castDataPacket.__yuiOrigPierce = castDataPacket.CanPierceFunction or false
-                    end
-                    if castDataPacket.__yuiOrigMaxDist == nil then
-                        castDataPacket.__yuiOrigMaxDist = castDataPacket.MaxDistance or false
-                    end
-                    if castDataPacket.__yuiOrigAccel == nil then
-                        castDataPacket.__yuiOrigAccel = castDataPacket.Acceleration or false
-                    end
-                    pcall(function()
+            if type(castDataPacket) == "table" then
+                if castDataPacket.__yuiOrigParams == nil then
+                    castDataPacket.__yuiOrigParams = castDataPacket.RaycastParams or false
+                end
+                if castDataPacket.__yuiOrigPierce == nil then
+                    castDataPacket.__yuiOrigPierce = castDataPacket.CanPierceFunction or false
+                end
+                if castDataPacket.__yuiOrigMaxDist == nil then
+                    castDataPacket.__yuiOrigMaxDist = castDataPacket.MaxDistance or false
+                end
+                if castDataPacket.__yuiOrigAccel == nil then
+                    castDataPacket.__yuiOrigAccel = castDataPacket.Acceleration or false
+                end
+                pcall(function()
+                    castDataPacket.Acceleration = Vector3.zero
+                    if useHeadIncludeParams then
+                        wbFilterTable[1] = c
+                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
                         castDataPacket.RaycastParams = wbSharedParams
                         castDataPacket.CanPierceFunction = wbSharedPierceFn
                         if type(castDataPacket.MaxDistance) == "number" and castDataPacket.MaxDistance < (dist + 250) then
                             castDataPacket.MaxDistance = dist + 500
                         end
-                        if typeof(castDataPacket.Acceleration) == "Vector3" and castDataPacket.Acceleration.Magnitude > 0 then
-                            castDataPacket.Acceleration = Vector3.zero
+                    else
+                        if castDataPacket.__yuiOrigParams ~= nil then
+                            castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
                         end
-                    end)
+                        castDataPacket.CanPierceFunction = wbHeadOnlyNoWallbangPierceFn
+                        if castDataPacket.__yuiOrigMaxDist ~= nil then
+                            castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
+                        end
+                    end
+                end)
+            end
+
+            if type(caster) == "table" and type(caster.RayInfo) == "table" then
+                if caster.__yuiOrigParams == nil then
+                    caster.__yuiOrigParams = caster.RayInfo.Parameters or false
                 end
-                if type(caster) == "table" and type(caster.RayInfo) == "table" then
-                    if caster.__yuiOrigParams == nil then
-                        caster.__yuiOrigParams = caster.RayInfo.Parameters or false
-                    end
-                    if caster.__yuiOrigPierce == nil then
-                        caster.__yuiOrigPierce = caster.RayInfo.CanPierceCallback or false
-                    end
-                    pcall(function()
+                if caster.__yuiOrigPierce == nil then
+                    caster.__yuiOrigPierce = caster.RayInfo.CanPierceCallback or false
+                end
+                pcall(function()
+                    if useHeadIncludeParams then
+                        wbFilterTable[1] = c
+                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
                         caster.RayInfo.Parameters = wbSharedParams
                         caster.RayInfo.CanPierceCallback = wbSharedPierceFn
-                    end)
-                end
+                    else
+                        if caster.__yuiOrigParams ~= nil then
+                            caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
+                        end
+                        caster.RayInfo.CanPierceCallback = wbHeadOnlyNoWallbangPierceFn
+                    end
+                end)
+            end
 
-                local castObj = oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
-                if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
-                    pcall(function()
+            local castObj = oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+            if type(castObj) == "table" and type(castObj.RayInfo) == "table" then
+                pcall(function()
+                    if useHeadIncludeParams then
+                        wbFilterTable[1] = c
+                        wbSharedParams.FilterDescendantsInstances = wbFilterTable
                         castObj.RayInfo.Parameters = wbSharedParams
                         castObj.RayInfo.CanPierceCallback = wbSharedPierceFn
                         if type(castObj.RayInfo.MaxDistance) == "number" and castObj.RayInfo.MaxDistance < (dist + 250) then
                             castObj.RayInfo.MaxDistance = dist + 500
                         end
-                    end)
-                end
-                return castObj
-            else
-                if type(castDataPacket) == "table" then
-                    if castDataPacket.__yuiOrigParams ~= nil then
-                        pcall(function()
-                            castDataPacket.RaycastParams = (castDataPacket.__yuiOrigParams ~= false) and castDataPacket.__yuiOrigParams or nil
-                        end)
+                    else
+                        castObj.RayInfo.CanPierceCallback = wbHeadOnlyNoWallbangPierceFn
                     end
-                    if castDataPacket.__yuiOrigPierce ~= nil then
-                        pcall(function()
-                            castDataPacket.CanPierceFunction = (castDataPacket.__yuiOrigPierce ~= false) and castDataPacket.__yuiOrigPierce or nil
-                        end)
-                    end
-                    if castDataPacket.__yuiOrigMaxDist ~= nil then
-                        pcall(function()
-                            castDataPacket.MaxDistance = (castDataPacket.__yuiOrigMaxDist ~= false) and castDataPacket.__yuiOrigMaxDist or nil
-                        end)
-                    end
-                    if castDataPacket.__yuiOrigAccel ~= nil then
-                        pcall(function()
-                            castDataPacket.Acceleration = (castDataPacket.__yuiOrigAccel ~= false) and castDataPacket.__yuiOrigAccel or nil
-                        end)
-                    end
-                end
-                if type(caster) == "table" and type(caster.RayInfo) == "table" then
-                    if caster.__yuiOrigParams ~= nil then
-                        pcall(function()
-                            caster.RayInfo.Parameters = (caster.__yuiOrigParams ~= false) and caster.__yuiOrigParams or nil
-                        end)
-                    end
-                    if caster.__yuiOrigPierce ~= nil then
-                        pcall(function()
-                            caster.RayInfo.CanPierceCallback = (caster.__yuiOrigPierce ~= false) and caster.__yuiOrigPierce or nil
-                        end)
-                    end
-                end
-                return oldFn(caster, origin, dir, unitDir * 9e9, castDataPacket, ...)
+                end)
             end
+            return castObj
         end
+
+        restorePacketDefaults(castDataPacket, caster)
         return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
     end
 
-    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 4 then
-        Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Smooth Wallbang)"
+    if Env.__YUI_WT_HOOKED and Env.__YUI_WT_HOOK_VER == 5 then
+        Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
         return true
     end
     if not (type(hookfunction) == "function" and type(require) == "function") then
@@ -2858,8 +2927,8 @@ local function setupWarTycoonBulletHook()
     end)))
 
     Env.__YUI_WT_HOOKED = true
-    Env.__YUI_WT_HOOK_VER = 4
-    Runtime.HookStatus = "ActiveCast Hooked (Bullet Redirect + Smooth Wallbang)"
+    Env.__YUI_WT_HOOK_VER = 5
+    Runtime.HookStatus = "ActiveCast Hooked (Head-Only Redirect + Wallbang)"
     return true
 end
 
@@ -2941,7 +3010,7 @@ function ESPModule.start()
     end))
 
     local espAcc = 0
-    Runtime.ESP.Conn = Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
+    Runtime.ESP.Conn = Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
         if not Config.Active or not Env.sneeky_esp then
             for _, entry in pairs(Runtime.ESP.Entries) do
                 if entry.lastEnabled then
@@ -2953,7 +3022,7 @@ function ESPModule.start()
         end
 
         espAcc += (dt or 0.016)
-        local stepInterval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.08 or 0.05
+        local stepInterval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.10 or 0.06
         if espAcc < stepInterval then return end
         espAcc = 0
 
@@ -2967,10 +3036,10 @@ function ESPModule.start()
                 local entry = ESPModule.getOrCreateEntry(plr)
                 local char = pEntry.char
                 local hum = pEntry.hum
-                local adornee = pEntry.targetPart
+                local adornee = pEntry.head or pEntry.root
 
                 if char and char.Parent and hum and hum.Health > 0 and adornee and adornee.Parent then
-                    local hp = M.floor(hum.Health * 10 + 0.5) / 10
+                    local hp = M.floor(hum.Health + 0.5)
                     local studs = refOrigin and M.floor((adornee.Position - refOrigin).Magnitude + 0.5) or 0
                     local plrName = plr.Name
 
@@ -3246,11 +3315,20 @@ do
         end
     end
 
+    CharPhysics.cachedTargetSpd = 100
+
     function CharPhysics.getTargetWalkSpeed()
         local raw = tonumber(Config.WalkSpeedValue)
-        if raw == nil or raw ~= raw then return 100 end
-        if raw == M.huge or raw >= 10000 then return 2500 end
-        return M.max(0, raw)
+        local spd
+        if raw == nil or raw ~= raw then
+            spd = 100
+        elseif raw == M.huge or raw >= 10000 then
+            spd = 2500
+        else
+            spd = M.max(0, raw)
+        end
+        CharPhysics.cachedTargetSpd = spd
+        return spd
     end
 
     function CharPhysics.clearWalkSpeedWatchers()
@@ -3277,7 +3355,7 @@ do
             CharPhysics.trackedHum = hum
             local function enforceNow()
                 if Config.Active and Config.WalkSpeedEnabled and hum and hum.Parent then
-                    local spd = CharPhysics.getTargetWalkSpeed()
+                    local spd = CharPhysics.cachedTargetSpd
                     if hum.WalkSpeed ~= spd then
                         hum.WalkSpeed = spd
                     end
@@ -3299,9 +3377,16 @@ do
     end
 
     function CharPhysics.stepWalkSpeed()
-        if Config.Active and Config.WalkSpeedEnabled then
-            CharPhysics.applyWalkSpeed()
+        if not (Config.Active and Config.WalkSpeedEnabled) then return end
+        local hum = CharPhysics.trackedHum
+        if hum and hum.Parent then
+            local spd = CharPhysics.cachedTargetSpd
+            if hum.WalkSpeed ~= spd then
+                hum.WalkSpeed = spd
+            end
+            return
         end
+        CharPhysics.applyWalkSpeed()
     end
 end
 
