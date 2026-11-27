@@ -136,6 +136,44 @@ local hookfunction = (type(hookfunction) == "function" and hookfunction)
     or (type(replaceclosure) == "function" and replaceclosure)
     or nil
 
+local checkcaller = (type(checkcaller) == "function" and checkcaller)
+    or function() return false end
+
+local getnamecallmethod = (type(getnamecallmethod) == "function" and getnamecallmethod)
+    or nil
+
+local hookmetamethod = (type(hookmetamethod) == "function" and hookmetamethod)
+    or nil
+
+local getrawmetatable = (type(getrawmetatable) == "function" and getrawmetatable)
+    or (debug and type(debug.getmetatable) == "function" and debug.getmetatable)
+    or nil
+
+local setreadonly = (type(setreadonly) == "function" and setreadonly)
+    or (make_writeable and function(t, ro) if ro and make_readonly then make_readonly(t) elseif not ro then make_writeable(t) end end)
+    or nil
+
+local function safeHookMetamethod(obj, method, fn)
+    if hookmetamethod then
+        local ok, orig = pcall(hookmetamethod, obj, method, newcclosure(fn))
+        if ok and type(orig) == "function" then
+            return orig
+        end
+    end
+    if getrawmetatable and hookfunction then
+        local okMt, mt = pcall(getrawmetatable, obj)
+        if okMt and type(mt) == "table" and type(mt[method]) == "function" then
+            if setreadonly then pcall(setreadonly, mt, false) end
+            local okH, orig = pcall(hookfunction, mt[method], newcclosure(fn))
+            if setreadonly then pcall(setreadonly, mt, true) end
+            if okH and type(orig) == "function" then
+                return orig
+            end
+        end
+    end
+    return nil
+end
+
 local function SafeService(name)
     local ok, svc = pcall(function() return cloneref(game:GetService(name)) end)
     return (ok and svc) or game:GetService(name)
@@ -2418,6 +2456,45 @@ local function getPredictedPartPos(part, entry, dtLead)
     return basePos + vel * M.clamp(dtLead or lastCombatDt, 0, 0.06)
 end
 
+local function solveBallisticIntercept(origin, targetPart, entry, projSpeed, gravityVec)
+    local targetPos = (targetPart and targetPart.Parent) and targetPart.Position or Vector3.zero
+    local vel = Vector3.zero
+    if targetPart and targetPart.Parent then
+        local pred = getPredictedPartPos(targetPart, entry, 1)
+        vel = pred - targetPos
+    end
+    local speed = tonumber(projSpeed) or 600
+    if speed <= 1 then speed = 600 end
+    local accel = (typeof(gravityVec) == "Vector3") and gravityVec or Vector3.zero
+    local rel = targetPos - origin
+    if rel.Magnitude < 0.001 then
+        return Vector3.new(0, 0, -1), targetPos
+    end
+
+    local t = M.clamp(rel.Magnitude / speed, 0.001, 15)
+    for _ = 1, 10 do
+        local q = rel + vel * t - accel * (0.5 * t * t)
+        local qLen = q.Magnitude
+        if qLen < 0.001 then break end
+        local err = qLen - speed * t
+        if M.abs(err) < 0.05 then
+            return q / qLen, origin + q
+        end
+        local deriv = q:Dot(vel - accel * t) / qLen - speed
+        if M.abs(deriv) < 0.001 then break end
+        local nextT = t - err / deriv
+        if nextT <= 0 or nextT > 15 then break end
+        t = nextT
+    end
+
+    local q = rel + vel * t - accel * (0.5 * t * t)
+    if q.Magnitude > 0.001 then
+        return q.Unit, origin + q
+    end
+    local fallbackPred = targetPos + vel * M.clamp(rel.Magnitude / speed, 0.01, 0.45)
+    return (fallbackPred - origin).Unit, fallbackPred
+end
+
 local function worldToScreenInf(cam, worldPos)
     local p = cam:WorldToViewportPoint(worldPos)
     if p.Z <= 0 then
@@ -2427,6 +2504,114 @@ local function worldToScreenInf(cam, worldPos)
     return p, (p.X >= 0 and p.X <= vp.X and p.Y >= 0 and p.Y <= vp.Y)
 end
 
+local VEHICLE_CONTAINER_NAMES = {
+    ["Boat Workspace"] = true,
+    ["Tank Workspace"] = true,
+    ["Vehicle Workspace"] = true,
+    ["Helicopter Workspace"] = true,
+    ["Hovercraft Workspace"] = true,
+    ["Plane Workspace"] = true,
+    ["Gunship Workspace"] = true,
+    ["Submarine Workspace"] = true,
+    ["ACS_WorkSpace"] = true,
+    ["Game Systems"] = true,
+    ["Vehicles"] = true,
+}
+
+local STOP_CONTAINER_NAMES = {
+    ["Workspace"] = true,
+    ["PurchasedObjects"] = true,
+    ["Tycoons"] = true,
+}
+for k, v in pairs(VEHICLE_CONTAINER_NAMES) do
+    STOP_CONTAINER_NAMES[k] = v
+end
+
+local function getVehicleModelFromPart(part, charToSkip)
+    if not part or not part:IsA("Instance") then
+        return nil
+    end
+    local cur = part
+    local bestModel = nil
+    while cur and cur ~= workspace do
+        if cur:IsA("Model") and cur ~= charToSkip then
+            if STOP_CONTAINER_NAMES[cur.Name] then
+                break
+            end
+            bestModel = cur
+            local p = cur.Parent
+            if p == workspace or (p and STOP_CONTAINER_NAMES[p.Name]) then
+                return cur
+            end
+        elseif STOP_CONTAINER_NAMES[cur.Name] then
+            break
+        end
+        cur = cur.Parent
+    end
+    return bestModel
+end
+
+local function getLocalVehicleAndSeat()
+    local myEntry = PlayerCache[Player]
+    local char = Player.Character
+    local hum = (myEntry and myEntry.hum and myEntry.hum.Parent == char and myEntry.hum) or (char and char:FindFirstChildOfClass("Humanoid"))
+    local seat = hum and hum.SeatPart
+    if seat and seat:IsA("BasePart") then
+        local myVeh = getVehicleModelFromPart(seat, char)
+        return myVeh, seat
+    end
+    return nil, nil
+end
+
+local function isLocalUsingLauncher()
+    local char = Player.Character
+    if not char then return false end
+    for _, ch in ipairs(char:GetChildren()) do
+        if ch:IsA("Tool") then
+            local ln = ch.Name:lower()
+            if ln:find("rpg") or ln:find("javelin") or ln:find("stinger") or ln:find("launcher")
+                or ln:find("panzer") or ln:find("carl") or ln:find("smaw") or ch:FindFirstChild("RocketSystem") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function isWindowOrPassPart(inst, inEnemyVeh)
+    if not inst or not inst:IsA("BasePart") then
+        return false
+    end
+    if inst:IsA("Seat") or inst:IsA("VehicleSeat") then
+        return true
+    end
+    local p = inst.Parent
+    if p and (p:IsA("Accessory") or p:IsA("Tool")) then
+        return true
+    end
+    if inst:GetAttribute("BulletPassthrough") == true then
+        return true
+    end
+    local n = inst.Name:lower()
+    if n:find("window") or n:find("glass") or n:find("windshield") or n:find("windscreen") or n:find("canopy") or n:find("visor") then
+        return true
+    end
+    if inst.Material == Enum.Material.Glass or inst.Material == Enum.Material.ForceField then
+        return true
+    end
+    local tr = inst.Transparency
+    if tr >= 0.15 and tr <= 0.95 then
+        return true
+    end
+    if not inst.CanCollide and tr > 0.95 then
+        if n:find("hitbox") or n:find("armor") or n:find("hull") or n:find("shield") then
+            return false
+        end
+        return not inEnemyVeh
+    end
+    return false
+end
+
 local rp = RaycastParams.new()
 rp.FilterType = Enum.RaycastFilterType.Exclude
 rp.IgnoreWater = true
@@ -2434,7 +2619,7 @@ rp.IgnoreWater = true
 local MAX_RAY_SEG = 14500
 local cachedFilterList = {}
 local lastFilterRefresh = -100
-local cachedTargetPart, cachedTargetPos, cachedTargetPlayer, cachedTargetChar, cachedTargetT, cachedTargetOrigin = nil, nil, nil, nil, -100, nil
+local cachedTargetPart, cachedTargetPos, cachedTargetPlayer, cachedTargetChar, cachedTargetMode, cachedTargetVeh, cachedTargetT, cachedTargetOrigin = nil, nil, nil, nil, nil, nil, -100, nil
 
 local function raycastInfinite(origin, targetPos, params)
     local delta = targetPos - origin
@@ -2459,16 +2644,12 @@ local function raycastInfinite(origin, targetPos, params)
 end
 
 local function refreshRayFilter(char)
-    local myEntry = PlayerCache[Player]
-    local myHum = myEntry and myEntry.hum
-    local mySeat = myHum and myHum.SeatPart
-    local myVeh = mySeat and mySeat:FindFirstAncestorOfClass("Model")
-    if myVeh == workspace then myVeh = nil end
-
+    local myVeh = getLocalVehicleAndSeat()
     local now = M.clock()
     if (now - lastFilterRefresh) >= 2.0 or #cachedFilterList == 0 then
         lastFilterRefresh = now
-        local list = {char, myVeh or char}
+        local cam = workspace.CurrentCamera
+        local list = {char, myVeh or char, cam or char}
         local lps = workspace:FindFirstChild("LocalPartStorage")
         if lps then
             list[#list + 1] = lps
@@ -2477,14 +2658,6 @@ local function refreshRayFilter(char)
         if gs then
             for _, childName in ipairs({
                 "ACS_WorkSpace",
-                "Boat Workspace",
-                "Tank Workspace",
-                "Vehicle Workspace",
-                "Helicopter Workspace",
-                "Hovercraft Workspace",
-                "Plane Workspace",
-                "Gunship Workspace",
-                "Submarine Workspace",
                 "FireDamage",
             }) do
                 local sub = gs:FindFirstChild(childName)
@@ -2497,14 +2670,19 @@ local function refreshRayFilter(char)
     else
         cachedFilterList[1] = char
         cachedFilterList[2] = myVeh or char
+        cachedFilterList[3] = workspace.CurrentCamera or char
     end
     rp.FilterDescendantsInstances = cachedFilterList
 end
 
-local function isHitOnSeatedVehicle(hitInst, targetChar)
-    if not (hitInst and targetChar and hitInst:IsA("BasePart")) then
+local function isHitOnSeatedVehicle(hitInst, targetChar, enemyVeh)
+    if not (hitInst and hitInst:IsA("BasePart")) then
         return false
     end
+    if enemyVeh and hitInst:IsDescendantOf(enemyVeh) then
+        return true
+    end
+    if not targetChar then return false end
     local tHum = targetChar:FindFirstChildOfClass("Humanoid")
     local tSeat = tHum and tHum.SeatPart
     if tSeat and tSeat:IsA("BasePart") then
@@ -2520,24 +2698,128 @@ local function isHitOnSeatedVehicle(hitInst, targetChar)
     return false
 end
 
+local function evaluateEnemyExposure(origin, aimPart, targetChar, entry, allowMapWallbang)
+    local localChar = Player.Character
+    if not (localChar and aimPart) then
+        return false, nil, nil, nil
+    end
+
+    local targetPos = aimPart.Position
+    local dirVec = targetPos - origin
+    local dist = dirVec.Magnitude
+    if dist <= 0.05 then
+        return true, aimPart, "HEAD", nil
+    end
+    local unitDir = dirVec / dist
+
+    local hum = entry and entry.hum
+    local seat = hum and hum.SeatPart
+    local enemyVeh = nil
+    if seat and seat:IsA("BasePart") then
+        enemyVeh = getVehicleModelFromPart(seat, targetChar)
+    elseif targetChar and targetChar.Parent and targetChar.Parent ~= workspace then
+        enemyVeh = getVehicleModelFromPart(targetChar.Parent, targetChar)
+    end
+
+    if enemyVeh then
+        if allowMapWallbang then
+            local vehOnlyParams = RaycastParams.new()
+            vehOnlyParams.FilterType = Enum.RaycastFilterType.Include
+            vehOnlyParams.FilterDescendantsInstances = targetChar and {enemyVeh, targetChar} or {enemyVeh}
+            vehOnlyParams.IgnoreWater = true
+
+            local curOrigin = origin
+            for _ = 1, 12 do
+                if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+                    return true, aimPart, "HEAD", enemyVeh
+                end
+                local hit = raycastInfinite(curOrigin, targetPos, vehOnlyParams)
+                if not hit or (targetChar and hit.Instance:IsDescendantOf(targetChar)) then
+                    return true, aimPart, "HEAD", enemyVeh
+                end
+                if isWindowOrPassPart(hit.Instance, true) then
+                    curOrigin = hit.Position + unitDir * 0.12
+                else
+                    return true, hit.Instance, "VEHICLE", enemyVeh
+                end
+            end
+            return true, aimPart, "HEAD", enemyVeh
+        else
+            refreshRayFilter(localChar)
+            local curOrigin = origin
+            for _ = 1, 12 do
+                if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+                    return true, aimPart, "HEAD", enemyVeh
+                end
+                local hit = raycastInfinite(curOrigin, targetPos, rp)
+                if not hit or (targetChar and hit.Instance:IsDescendantOf(targetChar)) then
+                    return true, aimPart, "HEAD", enemyVeh
+                end
+                local inVeh = isHitOnSeatedVehicle(hit.Instance, targetChar, enemyVeh)
+                if isWindowOrPassPart(hit.Instance, inVeh) then
+                    curOrigin = hit.Position + unitDir * 0.12
+                elseif inVeh then
+                    return true, hit.Instance, "VEHICLE", enemyVeh
+                else
+                    if Env.sneeky_wallcheck then
+                        return false, nil, nil, nil
+                    end
+                    -- Wallcheck OFF & Wallbang OFF behind map wall: check whether vehicle has enclosed armor
+                    local vehOnlyParams = RaycastParams.new()
+                    vehOnlyParams.FilterType = Enum.RaycastFilterType.Include
+                    vehOnlyParams.FilterDescendantsInstances = targetChar and {enemyVeh, targetChar} or {enemyVeh}
+                    vehOnlyParams.IgnoreWater = true
+                    local vehOrigin = origin
+                    for _ = 1, 10 do
+                        if (targetPos - vehOrigin):Dot(unitDir) <= 0.1 then
+                            return true, aimPart, "HEAD_BLOCKED", enemyVeh
+                        end
+                        local vHit = raycastInfinite(vehOrigin, targetPos, vehOnlyParams)
+                        if not vHit or (targetChar and vHit.Instance:IsDescendantOf(targetChar)) then
+                            return true, aimPart, "HEAD_BLOCKED", enemyVeh
+                        end
+                        if isWindowOrPassPart(vHit.Instance, true) then
+                            vehOrigin = vHit.Position + unitDir * 0.12
+                        else
+                            return true, vHit.Instance, "VEHICLE_BLOCKED", enemyVeh
+                        end
+                    end
+                    return true, aimPart, "HEAD_BLOCKED", enemyVeh
+                end
+            end
+            return true, aimPart, "HEAD", enemyVeh
+        end
+    end
+
+    if allowMapWallbang then
+        return true, aimPart, "HEAD", nil
+    end
+
+    refreshRayFilter(localChar)
+    local curOrigin = origin
+    for _ = 1, 8 do
+        if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+            return true, aimPart, "HEAD", nil
+        end
+        local hit = raycastInfinite(curOrigin, targetPos, rp)
+        if not hit or (targetChar and hit.Instance:IsDescendantOf(targetChar)) then
+            return true, aimPart, "HEAD", nil
+        end
+        if isWindowOrPassPart(hit.Instance, false) then
+            curOrigin = hit.Position + unitDir * 0.12
+        else
+            if Env.sneeky_wallcheck then
+                return false, nil, nil, nil
+            end
+            return true, aimPart, "HEAD_BLOCKED", nil
+        end
+    end
+    return true, aimPart, "HEAD", nil
+end
+
 local function isVisible(part, origin)
-    local char = Player.Character
-    if not (char and part) then
-        return false, nil
-    end
-
-    refreshRayFilter(char)
-
-    local result = raycastInfinite(origin, part.Position, rp)
-    if not result then
-        return true, nil
-    end
-
-    if part.Parent and (result.Instance:IsDescendantOf(part.Parent) or isHitOnSeatedVehicle(result.Instance, part.Parent)) then
-        return true, result.Instance
-    end
-
-    return false, result.Instance
+    local okVis = evaluateEnemyExposure(origin, part, part and part.Parent, nil, false)
+    return okVis
 end
 
 local function isWorldPosVisible(worldPos, targetChar, origin)
@@ -2553,7 +2835,7 @@ local function isWorldPosVisible(worldPos, targetChar, origin)
         return true, nil
     end
 
-    if targetChar and (result.Instance:IsDescendantOf(targetChar) or isHitOnSeatedVehicle(result.Instance, targetChar)) then
+    if targetChar and (result.Instance:IsDescendantOf(targetChar) or isHitOnSeatedVehicle(result.Instance, targetChar, nil)) then
         return true, result.Instance
     end
 
@@ -2576,12 +2858,12 @@ end
 
 local function getTarget(origin, forceFresh)
     if not Config.Active or not Env.sneeky_silent_aim then
-        return nil, nil, nil, nil
+        return nil, nil, nil, nil, nil, nil
     end
 
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil, nil, nil, nil
+        return nil, nil, nil, nil, nil, nil
     end
     local camPos = cam.CFrame.Position
     origin = origin or camPos
@@ -2590,11 +2872,11 @@ local function getTarget(origin, forceFresh)
     local now = M.clock()
     if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 2.0 and (now - cachedTargetT) < 0.016 then
         if not cachedTargetPart and not cachedTargetPos then
-            return nil, nil, nil, nil
+            return nil, nil, nil, nil, nil, nil
         end
         local ce = cachedTargetPlayer and PlayerCache[cachedTargetPlayer]
         if (not cachedTargetPart or cachedTargetPart.Parent) and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
-            return cachedTargetPart, cachedTargetPos, cachedTargetChar, cachedTargetPlayer
+            return cachedTargetPart, cachedTargetPos, cachedTargetChar, cachedTargetPlayer, cachedTargetMode, cachedTargetVeh
         end
     end
 
@@ -2610,6 +2892,8 @@ local function getTarget(origin, forceFresh)
     local cPos = nil
     local cPlr = nil
     local cChar = nil
+    local cMode = nil
+    local cVeh = nil
     local cEntry = nil
     local bestWorldDist = math.huge
     local bestScreenDistSq = fovRadiusSq
@@ -2661,18 +2945,28 @@ local function getTarget(origin, forceFresh)
         local worldDist = (aimWorldPos - playerRefPos).Magnitude
         if worldDist > (bestWorldDist + 6) then continue end
 
-        if doWallcheck then
-            local vis = aimPart and isVisible(aimPart, origin) or isWorldPosVisible(aimWorldPos, char, origin)
-            if not vis then
+        local resolvedPart = aimPart
+        local resolvedMode = "HEAD"
+        local resolvedVeh = nil
+        if aimPart and aimPart.Parent then
+            local okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, aimPart, char, entry, Env.sneeky_wallbang)
+            if not okExp then
                 continue
             end
+            resolvedPart = expPart or aimPart
+            resolvedMode = expMode or "HEAD"
+            resolvedVeh = expVeh
+        elseif doWallcheck and not isWorldPosVisible(aimWorldPos, char, origin) then
+            continue
         end
 
         if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDistSq < bestScreenDistSq) then
-            cPart = aimPart
+            cPart = resolvedPart
             cPos = isPivotOnly and aimWorldPos or nil
             cPlr = plr
             cChar = char
+            cMode = resolvedMode
+            cVeh = resolvedVeh
             cEntry = entry
             bestWorldDist = worldDist
             bestScreenDistSq = screenDistSq
@@ -2692,9 +2986,11 @@ local function getTarget(origin, forceFresh)
     cachedTargetPos = cPos
     cachedTargetPlayer = cPlr
     cachedTargetChar = cChar
+    cachedTargetMode = cMode
+    cachedTargetVeh = cVeh
     cachedTargetOrigin = origin
     cachedTargetT = now
-    return cPart, cPos, cChar, cPlr
+    return cPart, cPos, cChar, cPlr, cMode, cVeh
 end
 
 Env.__YUI_SILENT_GET_TARGET = getTarget
@@ -2861,6 +3157,92 @@ function DrawLib:terminate()
 end
 
 local ActiveHomingCasts = {}
+local VehicleAimState = {
+    active = false,
+    inVehicle = false,
+    aimPos = Vector3.zero,
+    targetPart = nil,
+    targetEntry = nil,
+    origin = Vector3.zero,
+    myVeh = nil,
+}
+local cachedMuzzleVeh, cachedMuzzlePart, cachedMuzzleT = nil, nil, -100
+
+local function resolveVehicleMuzzlePos(myVeh, camPos)
+    if not (myVeh and myVeh.Parent) then
+        return camPos
+    end
+    local now = M.clock()
+    if cachedMuzzleVeh ~= myVeh or (now - cachedMuzzleT) >= 0.5 then
+        cachedMuzzleVeh = myVeh
+        cachedMuzzleT = now
+        cachedMuzzlePart = nil
+        local bestScore = -1
+        for _, d in ipairs(myVeh:GetDescendants()) do
+            if d:IsA("BasePart") then
+                local ln = d.Name:lower()
+                if ln:find("muzzle") or ln:find("firepoint") or ln:find("smokepart") then
+                    cachedMuzzlePart = d
+                    bestScore = 3
+                    break
+                elseif bestScore < 2 and (ln:find("barrel") or ln:find("cannon")) then
+                    cachedMuzzlePart = d
+                    bestScore = 2
+                elseif bestScore < 1 and ln:find("turret") then
+                    cachedMuzzlePart = d
+                    bestScore = 1
+                end
+            end
+        end
+        if not cachedMuzzlePart then
+            cachedMuzzlePart = myVeh.PrimaryPart
+        end
+    end
+    if cachedMuzzlePart and cachedMuzzlePart.Parent then
+        return cachedMuzzlePart.Position
+    end
+    return camPos
+end
+
+local function updateVehicleAimState()
+    if not (Config.Active and Env.sneeky_silent_aim) then
+        VehicleAimState.active = false
+        return
+    end
+    local myVeh = getLocalVehicleAndSeat()
+    local usingLauncher = (not myVeh) and isLocalUsingLauncher()
+    if not (myVeh or usingLauncher) then
+        VehicleAimState.active = false
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        VehicleAimState.active = false
+        return
+    end
+    local originPos = myVeh and resolveVehicleMuzzlePos(myVeh, cam.CFrame.Position) or cam.CFrame.Position
+    local getter = Env.__YUI_SILENT_GET_TARGET
+    if not getter then
+        VehicleAimState.active = false
+        return
+    end
+    local cPart, _, _, cPlr, cMode = getter(originPos, false)
+    if not (cPart and cPart.Parent) or cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED" then
+        VehicleAimState.active = false
+        return
+    end
+    local entry = cPlr and PlayerCache[cPlr] or nil
+    local dist = (cPart.Position - originPos).Magnitude
+    local leadT = M.clamp(dist / 1200, 0.016, 0.45)
+    local predPos = getPredictedPartPos(cPart, entry, leadT)
+    VehicleAimState.active = true
+    VehicleAimState.inVehicle = (myVeh ~= nil)
+    VehicleAimState.aimPos = predPos
+    VehicleAimState.targetPart = cPart
+    VehicleAimState.targetEntry = entry
+    VehicleAimState.origin = originPos
+    VehicleAimState.myVeh = myVeh
+end
 
 local function disconnectPostConns(item)
     if item.postHbConn then
@@ -2883,6 +3265,7 @@ local function removeHomingItem(targetItem)
 end
 
 local function clearActiveHomingCasts()
+    VehicleAimState.active = false
     for i = #ActiveHomingCasts, 1, -1 do
         disconnectPostConns(ActiveHomingCasts[i])
         ActiveHomingCasts[i] = nil
@@ -2898,7 +3281,7 @@ local function reaimCastEntry(item, dt)
         return false
     end
     local entry = item.entry
-    if entry and entry.hum and entry.hum.Health <= 0 then
+    if item.mode ~= "VEHICLE" and entry and entry.hum and entry.hum.Health <= 0 then
         return false
     end
 
@@ -2984,6 +3367,7 @@ end
 local function startHomingAndVelocityLoops()
     clearActiveHomingCasts()
     Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
+        updateVehicleAimState()
         stepAllHomingCasts(dt)
     end))
     Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
@@ -3021,6 +3405,117 @@ local function startHomingAndVelocityLoops()
     end))
 end
 
+local function setupWarTycoonVehicleAimHooks()
+    local localMouse = nil
+    pcall(function() localMouse = Player:GetMouse() end)
+
+    Env.__YUI_WT_INDEX_HANDLER = function(oldIdx, self, k)
+        if checkcaller() then
+            return oldIdx(self, k)
+        end
+        local st = VehicleAimState
+        if st.active and (k == "Hit" or k == "Target" or k == "UnitRay") then
+            if not localMouse then
+                pcall(function() localMouse = Player:GetMouse() end)
+            end
+            if self == localMouse and st.targetPart and st.targetPart.Parent then
+                if k == "Target" then
+                    return st.targetPart
+                end
+                local cam = workspace.CurrentCamera
+                local camPos = (cam and cam.CFrame.Position) or st.origin
+                local delta = st.aimPos - camPos
+                local unit = (delta.Magnitude > 0.001) and delta.Unit or Vector3.new(0, 0, -1)
+                if k == "Hit" then
+                    return CFrame.lookAt(st.aimPos - unit, st.aimPos)
+                elseif k == "UnitRay" then
+                    return Ray.new(camPos, unit)
+                end
+            end
+        end
+        return oldIdx(self, k)
+    end
+
+    Env.__YUI_WT_NAMECALL_HANDLER = function(oldNc, self, ...)
+        if checkcaller() or not (Config.Active and Env.sneeky_silent_aim) then
+            return oldNc(self, ...)
+        end
+        local method = getnamecallmethod and getnamecallmethod() or ""
+        local cam = workspace.CurrentCamera
+        if (method == "ViewportPointToRay" or method == "ScreenPointToRay") and VehicleAimState.active and VehicleAimState.inVehicle and cam and self == cam then
+            local x, y = ...
+            if type(x) == "number" and type(y) == "number" then
+                local center = getAimScreenCenter(cam)
+                local dx, dy = x - center.X, y - center.Y
+                if (dx * dx + dy * dy) <= 4900 then
+                    local camPos = cam.CFrame.Position
+                    local delta = VehicleAimState.aimPos - camPos
+                    if delta.Magnitude > 0.001 then
+                        return Ray.new(camPos, delta.Unit)
+                    end
+                end
+            end
+        elseif (method == "InvokeServer" or method == "FireServer") and typeof(self) == "Instance" and self.Name == "FireRocket" then
+            local nArgs = select("#", ...)
+            local args = { ... }
+            local launchOrigin = (cam and cam.CFrame.Position) or VehicleAimState.origin
+            if typeof(args[4]) == "Vector3" then
+                launchOrigin = args[4]
+            elseif typeof(args[4]) == "CFrame" then
+                launchOrigin = args[4].Position
+            elseif VehicleAimState.origin ~= Vector3.zero then
+                launchOrigin = VehicleAimState.origin
+            end
+            local getter = Env.__YUI_SILENT_GET_TARGET
+            local okG, cPart, _, _, cPlr, cMode = false, nil, nil, nil, nil, nil
+            if getter then
+                okG, cPart, _, _, cPlr, cMode = pcall(getter, launchOrigin, true)
+                if not okG then cPart = nil end
+            end
+            if cPart and cPart.Parent and cMode ~= "HEAD_BLOCKED" and cMode ~= "VEHICLE_BLOCKED" then
+                local entry = cPlr and PlayerCache[cPlr] or nil
+                local aimDir, aimWorldPt = solveBallisticIntercept(launchOrigin, cPart, entry, 600, Vector3.new(0, -workspace.Gravity * 0.25, 0))
+                if typeof(args[1]) == "Vector3" then
+                    if args[1].Magnitude > 2.5 then
+                        args[1] = aimWorldPt
+                    else
+                        args[1] = aimDir * ((args[1].Magnitude > 0.01) and args[1].Magnitude or 1)
+                    end
+                end
+                return oldNc(self, table.unpack(args, 1, nArgs))
+            end
+        end
+        return oldNc(self, ...)
+    end
+
+    if Env.__YUI_WT_VEH_MM_HOOKED then
+        return true
+    end
+
+    local oldNc
+    oldNc = safeHookMetamethod(game, "__namecall", function(self, ...)
+        local h = Env.__YUI_WT_NAMECALL_HANDLER
+        if h then
+            return h(oldNc, self, ...)
+        end
+        return oldNc(self, ...)
+    end)
+
+    local oldIdx
+    oldIdx = safeHookMetamethod(game, "__index", function(self, k)
+        local h = Env.__YUI_WT_INDEX_HANDLER
+        if h then
+            return h(oldIdx, self, k)
+        end
+        return oldIdx(self, k)
+    end)
+
+    if oldNc or oldIdx then
+        Env.__YUI_WT_VEH_MM_HOOKED = true
+    end
+    return (oldNc ~= nil or oldIdx ~= nil)
+end
+
 local function setupWarTycoonBulletHook()
     local inAcHandler = false
     Env.__YUI_AC_HANDLER = function(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
@@ -3030,9 +3525,9 @@ local function setupWarTycoonBulletHook()
         inAcHandler = true
 
         local getter = Env.__YUI_SILENT_GET_TARGET
-        local okG, c, _, _, cPlr = false, nil, nil, nil, nil
+        local okG, c, _, cChar, cPlr, cMode, cVeh = false, nil, nil, nil, nil, nil, nil
         if getter then
-            okG, c, _, _, cPlr = pcall(getter, origin, true)
+            okG, c, _, cChar, cPlr, cMode, cVeh = pcall(getter, origin, true)
             if not okG then c = nil end
         end
 
@@ -3051,14 +3546,28 @@ local function setupWarTycoonBulletHook()
             local castDir = unitDir * 1e6
             local initVel = unitDir * (stepDist / estDt)
 
-            local useHeadWhitelist = Env.sneeky_wallbang or Env.sneeky_wallcheck or isVisible(c, origin)
-            local headParams, pierceFn = nil, nil
-            if useHeadWhitelist then
-                headParams = RaycastParams.new()
-                headParams.FilterType = Enum.RaycastFilterType.Include
-                headParams.FilterDescendantsInstances = {c}
-                headParams.IgnoreWater = true
-                headParams.RespectCanCollide = false
+            local useWhitelist = (cMode == "HEAD" or cMode == "VEHICLE")
+            local targetParams, pierceFn = nil, nil
+            if cMode == "VEHICLE" then
+                targetParams = RaycastParams.new()
+                targetParams.FilterType = Enum.RaycastFilterType.Include
+                targetParams.FilterDescendantsInstances = {cVeh or c}
+                targetParams.IgnoreWater = true
+                targetParams.RespectCanCollide = false
+
+                pierceFn = function(_, rayResult)
+                    local hitInst = rayResult and rayResult.Instance
+                    if hitInst and cChar and hitInst:IsDescendantOf(cChar) then
+                        return true
+                    end
+                    return false
+                end
+            elseif cMode == "HEAD" then
+                targetParams = RaycastParams.new()
+                targetParams.FilterType = Enum.RaycastFilterType.Include
+                targetParams.FilterDescendantsInstances = {c}
+                targetParams.IgnoreWater = true
+                targetParams.RespectCanCollide = false
 
                 pierceFn = function(_, rayResult)
                     return not (rayResult and rayResult.Instance == c)
@@ -3072,15 +3581,15 @@ local function setupWarTycoonBulletHook()
             if type(castDataPacket) == "table" then
                 hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
                 hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
-                if useHeadWhitelist then
+                if useWhitelist then
                     hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
                     hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
                 end
                 pcall(function()
                     if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
                     if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
-                    if useHeadWhitelist then
-                        if hasOrigParams then castDataPacket.RaycastParams = headParams end
+                    if useWhitelist then
+                        if hasOrigParams then castDataPacket.RaycastParams = targetParams end
                         if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
                     end
                 end)
@@ -3092,7 +3601,7 @@ local function setupWarTycoonBulletHook()
                 pcall(function()
                     if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
                     if hasOrigAccel then castDataPacket.Acceleration = origAccel end
-                    if useHeadWhitelist then
+                    if useWhitelist then
                         if hasOrigParams then castDataPacket.RaycastParams = origParams end
                         if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
                     end
@@ -3104,8 +3613,8 @@ local function setupWarTycoonBulletHook()
                 pcall(function()
                     if type(castObj.RayInfo) == "table" then
                         castObj.RayInfo.MaxDistance = 9e9
-                        if useHeadWhitelist then
-                            castObj.RayInfo.Parameters = headParams
+                        if useWhitelist then
+                            castObj.RayInfo.Parameters = targetParams
                             castObj.RayInfo.CanPierceCallback = pierceFn
                         end
                     end
@@ -3122,9 +3631,10 @@ local function setupWarTycoonBulletHook()
                     cast = castObj,
                     target = c,
                     entry = targetEntry,
+                    mode = cMode,
                     origin = origin,
-                    useWhitelist = useHeadWhitelist,
-                    params = headParams,
+                    useWhitelist = useWhitelist,
+                    params = targetParams,
                     pierce = pierceFn,
                     born = M.clock(),
                     postHbConn = nil,
@@ -3150,41 +3660,61 @@ local function setupWarTycoonBulletHook()
         return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
     end
 
-    if Env.__YUI_WT_HOOKED then
-        Runtime.HookStatus = "ActiveCast Hooked (100% Vehicle/Air Homing + Inf Range + Wallbang)"
-        return true
-    end
+    pcall(setupWarTycoonVehicleAimHooks)
+
     if not (type(hookfunction) == "function" and type(require) == "function") then
         Runtime.HookStatus = "Executor missing hookfunction/require"
         return false, Runtime.HookStatus
     end
 
+    Env.__YUI_HOOKED_AC_MODS = Env.__YUI_HOOKED_AC_MODS or setmetatable({}, {__mode = "k"})
+    local hookedMods = Env.__YUI_HOOKED_AC_MODS
+
+    local function hookSingleActiveCastModule(acMod)
+        if not (acMod and acMod:IsA("ModuleScript")) then return false end
+        if hookedMods[acMod] then return true end
+        local okReq, ac = pcall(require, acMod)
+        if not okReq or type(ac) ~= "table" or type(rawget(ac, "new")) ~= "function" then
+            return false
+        end
+        hookedMods[acMod] = true
+        local old
+        old = clonefunction(hookfunction(rawget(ac, "new"), newcclosure(function(caster, origin, direction, velocity, castDataPacket, ...)
+            local handler = Env.__YUI_AC_HANDLER
+            if handler then
+                return handler(old, caster, origin, direction, velocity, castDataPacket, ...)
+            end
+            return old(caster, origin, direction, velocity, castDataPacket, ...)
+        end)))
+        return true
+    end
+
     local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem") or ReplicatedStorage:WaitForChild("BulletFireSystem", 8)
     local fcr = bfs and (bfs:FindFirstChild("FastCastRedux") or bfs:WaitForChild("FastCastRedux", 5))
     local acMod = fcr and (fcr:FindFirstChild("ActiveCast") or fcr:WaitForChild("ActiveCast", 5))
-    if not acMod then
-        Runtime.HookStatus = "Universal Mode (No FastCast ActiveCast found)"
-        return false, Runtime.HookStatus
-    end
+    local primaryOk = acMod and hookSingleActiveCastModule(acMod)
 
-    local okReq, ac = pcall(require, acMod)
-    if not okReq or type(ac) ~= "table" or type(rawget(ac, "new")) ~= "function" then
-        Runtime.HookStatus = "Failed to require ActiveCast"
-        return false, Runtime.HookStatus
-    end
-
-    local old
-    old = clonefunction(hookfunction(rawget(ac, "new"), newcclosure(function(caster, origin, direction, velocity, castDataPacket, ...)
-        local handler = Env.__YUI_AC_HANDLER
-        if handler then
-            return handler(old, caster, origin, direction, velocity, castDataPacket, ...)
+    task.spawn(function()
+        for _, inst in ipairs(ReplicatedStorage:GetDescendants()) do
+            if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
+                hookSingleActiveCastModule(inst)
+            end
         end
-        return old(caster, origin, direction, velocity, castDataPacket, ...)
-    end)))
+    end)
 
-    Env.__YUI_WT_HOOKED = true
-    Runtime.HookStatus = "ActiveCast Hooked (100% Vehicle/Air Homing + Inf Range + Wallbang)"
-    return true
+    Core.trackCombat(ReplicatedStorage.DescendantAdded:Connect(function(inst)
+        if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
+            task.defer(hookSingleActiveCastModule, inst)
+        end
+    end))
+
+    if primaryOk or Env.__YUI_WT_HOOKED then
+        Env.__YUI_WT_HOOKED = true
+        Runtime.HookStatus = "ActiveCast + Turrets + Rockets Hooked (Window-Safe + Inf Range)"
+        return true
+    end
+    Runtime.HookStatus = "Vehicle Turret/Rocket Hook Active (No FastCast ActiveCast found)"
+    return false, Runtime.HookStatus
 end
 
 ----------------------------------------------------------------
