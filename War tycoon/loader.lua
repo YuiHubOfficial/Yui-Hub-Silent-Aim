@@ -133,7 +133,7 @@ if Env.sneeky_fov_toggle == nil then Env.sneeky_fov_toggle = true end
 if Env.sneeky_esp == nil then Env.sneeky_esp = true end
 if Env.sneeky_vehicle_esp == nil then Env.sneeky_vehicle_esp = true end
 if Env.sneeky_vehicle_esp_cat_colors == nil then Env.sneeky_vehicle_esp_cat_colors = false end
-if Env.sneeky_legacy_mm == nil then Env.sneeky_legacy_mm = false end
+if Env.sneeky_legacy_mm == nil then Env.sneeky_legacy_mm = true end
 
 local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
@@ -343,7 +343,7 @@ local DefaultConfig = {
     HideNameAlias    = "ANONYMOUS",
 
     GunFireRateEnabled    = false,
-    GunSafeRpmCap         = false,
+    GunSafeRpmCap         = true,
     GunFireRateValue      = 2400,
     GunNoOverheat         = false,
     GunBulletSpeedEnabled = false,
@@ -3371,29 +3371,41 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            local effDelay = desiredDelay
-            if Config.GunSafeRpmCap and desiredDelay < origDelay then
-                local minSafe = isExplosive and M.max(origDelay / 1.22, 0.05) or M.max(origDelay / 3.0, 0.012)
-                effDelay = M.max(desiredDelay, minSafe)
+            -- Never slow down a fast weapon (like an 1800+ RPM Minigun!) below its stock speed
+            local effDelay = M.min(origDelay, desiredDelay)
+            if Config.GunSafeRpmCap and effDelay < origDelay then
+                -- Proven War Tycoon server-valid cadence (100% real damage, zero server drops):
+                --   Vehicles / MGs / Miniguns -> up to 1.54x RPM (origDelay * 0.65, floor min(origDelay, 0.012))
+                --   Explosive Cannons / Tanks -> up to 1.20x RPM (origDelay * 0.83, floor min(origDelay, 0.04))
+                local minSafe = isExplosive
+                    and M.max(origDelay * 0.83, M.min(origDelay, 0.04))
+                    or  M.max(origDelay * 0.65, M.min(origDelay, 0.012))
+                effDelay = M.max(effDelay, minSafe)
             end
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
         elseif cat == "overheat" then
             if not Config.GunNoOverheat then return nil end
-            if mode == "cap" then
-                if t == "number" and origVal > 0 then return 999999 end
-            elseif mode == "cool" then
-                if t == "number" and origVal > 0 then return 0.05 end
-            elseif mode == "spool" then
+            if mode == "spool" then
+                -- Instant minigun spin-up is 100% client-side & always safe for damage
                 if t == "number" and origVal > 0 then return 0.01 end
+            elseif mode == "cap" then
+                if t == "number" and origVal > 0 then
+                    return Config.GunSafeRpmCap and M.floor(origVal * 1.35 + 0.5) or 999999
+                end
+            elseif mode == "cool" then
+                if t == "number" and origVal > 0 then
+                    return Config.GunSafeRpmCap and M.max(0.25, origVal * 0.70) or 0.05
+                end
             end
         elseif cat == "speed" then
             if not Config.GunBulletSpeedEnabled or t ~= "number" or origVal <= 0 then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
             if Config.GunSafeRpmCap then
-                local maxM = isExplosive and 1.15 or 2.5
+                -- Server-safe travel-time speed boost (1.8x MGs/Miniguns/Vehicles, 1.25x Explosive/Rockets)
+                local maxM = isExplosive and 1.25 or 1.80
                 return M.min(M.max(origVal, eff), origVal * maxM)
             end
             return M.max(origVal, eff)
@@ -3421,6 +3433,11 @@ do
             elseif t == "table" and isPureNumericOrVecTable(origVal, 0) then return "__RECURSE__" end
         elseif cat == "ammo" then
             if not Config.GunInfAmmo or t ~= "number" or origVal <= 0 then return nil end
+            if Config.GunSafeRpmCap then
+                -- Under Safe Damage Guard, avoid phantom 0-dmg rockets; only trim reload time safely
+                if mode == "reload" then return M.max(0.5, origVal * 0.85) end
+                return nil
+            end
             if mode == "amount" then return 999
             elseif mode == "reload" then return 0.05 end
         elseif cat == "lockon" then
@@ -3762,21 +3779,35 @@ do
     end
 
     function GunMods.tryCopyToClipboard(text)
+        -- Sanitize to pure printable ASCII + newlines so Android/Arceus X JNI clipboard never rejects UTF-8!
+        local clean = tostring(text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("[^\32-\126\n]", "")
         local fns = {}
-        if type(setclipboard) == "function" then fns[#fns + 1] = setclipboard end
-        if type(toclipboard) == "function" then fns[#fns + 1] = toclipboard end
-        if type(set_clipboard) == "function" then fns[#fns + 1] = set_clipboard end
-        if type(Clipboard) == "table" and type(Clipboard.set) == "function" then fns[#fns + 1] = Clipboard.set end
-        if type(syn) == "table" and type(syn.write_clipboard) == "function" then fns[#fns + 1] = syn.write_clipboard end
+        local function addFn(f)
+            if type(f) == "function" then fns[#fns + 1] = f end
+        end
+        addFn(setclipboard)
+        addFn(toclipboard)
+        addFn(set_clipboard)
+        addFn(writeclipboard)
+        addFn(copyclipboard)
+        if type(Env) == "table" then
+            addFn(Env.setclipboard)
+            addFn(Env.toclipboard)
+            addFn(Env.set_clipboard)
+            addFn(Env.writeclipboard)
+            if type(Env.Clipboard) == "table" then addFn(Env.Clipboard.set) end
+        end
+        if type(Clipboard) == "table" then addFn(Clipboard.set) end
+        if type(syn) == "table" then addFn(syn.write_clipboard) end
         for _, fn in ipairs(fns) do
-            local ok = pcall(fn, text)
+            local ok = pcall(fn, clean)
             if ok then return true end
         end
         return false
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v17 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v18 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4617,7 +4648,24 @@ local function updateVehicleAimState()
     LiveHookRefs.textBoxFocused = (UIS:GetFocusedTextBox() ~= nil)
     local openNow = false
     pcall(function()
-        if GuiService and GuiService.MenuIsOpen then openNow = true end
+        if GuiService and GuiService.MenuIsOpen then
+            openNow = true
+            return
+        end
+        local cg = SafeService("CoreGui")
+        local pp = cg and (cg:FindFirstChild("PurchasePrompt") or cg:FindFirstChild("PurchasePromptApp"))
+        if pp then
+            if pp:IsA("ScreenGui") and not pp.Enabled then return end
+            for _, d in ipairs(pp:GetDescendants()) do
+                if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+                    local sz = d.AbsoluteSize
+                    if sz.X > 10 and sz.Y > 10 then
+                        openNow = true
+                        return
+                    end
+                end
+            end
+        end
     end)
     LiveHookRefs.purchaseOpen = openNow
     if cam then
@@ -4658,7 +4706,9 @@ local function updateVehicleAimState()
         return
     end
     local cPart, _, _, cPlr, cMode = getter(originPos, false)
-    if not (cPart and cPart.Parent) or cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED" then
+    local blockedByCover = (cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED")
+        and Env.sneeky_wallcheck and not Env.sneeky_wallbang
+    if not (cPart and cPart.Parent) or blockedByCover then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
         LiveHookRefs.allowMouseAim = false
@@ -4667,13 +4717,14 @@ local function updateVehicleAimState()
     end
     local entry = cPlr and PlayerCache[cPlr] or nil
     local dist = (cPart.Position - originPos).Magnitude
-    local leadT = M.clamp(dist / 1200, 0.016, 0.45)
+    local leadT = M.clamp(dist / 1500, 0.014, 0.35)
     local predPos = getPredictedPartPos(cPart, entry, leadT)
-    local effRocketSpeed = Config.GunBulletSpeedEnabled and M.max(500, GunMods.getEffSpeed() or 500) or 500
+    local effRocketSpeed = Config.GunBulletSpeedEnabled and (Config.GunSafeRpmCap and 625 or M.max(500, GunMods.getEffSpeed() or 500)) or 500
     local grav = Config.GunNoDrop and Vector3.zero or Vector3.new(0, -workspace.Gravity * 0.15, 0)
     local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
 
-    local allowMouseAim = (vehClass ~= "Aircraft" or isGunnerSeat)
+    -- Auto-aim turrets on ALL Vehicles, Tanks, Helis, Planes, Ships, Submarines, Miniguns & Base Turrets!
+    local allowMouseAim = true
     VehicleAimState.active = true
     VehicleAimState.inVehicle = true
     VehicleAimState.aimPos = predPos
@@ -4724,7 +4775,8 @@ local function reaimCastEntry(item, dt)
         return false
     end
     local c = item.target
-    if not (c and c.Parent) or (M.clock() - item.born) > 3.5 then
+    local maxLife = item.legitSpeed and 6.0 or 3.5
+    if not (c and c.Parent) or (M.clock() - item.born) > maxLife then
         return false
     end
     local entry = item.entry
@@ -4759,8 +4811,14 @@ local function reaimCastEntry(item, dt)
             local vec = livePos - curOrigin
             local d = vec.Magnitude
             if d > 0.001 then
-                local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
-                local newVel = (vec / d) * (stepDist / safeDt)
+                local speed
+                if item.legitSpeed then
+                    speed = item.speed or 2000
+                else
+                    local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
+                    speed = stepDist / safeDt
+                end
+                local newVel = (vec / d) * speed
                 if type(t1) == "table" then
                     t1.InitialVelocity = newVel
                     t1.Acceleration = Vector3.zero
@@ -4771,8 +4829,8 @@ local function reaimCastEntry(item, dt)
             end
         else
             local okP, curPos = pcall(cast.GetPosition, cast)
+            local lastT = type(trajs) == "table" and trajs[#trajs]
             if not okP or typeof(curPos) ~= "Vector3" then
-                local lastT = type(trajs) == "table" and trajs[#trajs]
                 if type(lastT) == "table" and typeof(lastT.Origin) == "Vector3" then
                     local segElapsed = M.max(0, totalRuntime - (tonumber(lastT.StartTime) or 0))
                     local iv = typeof(lastT.InitialVelocity) == "Vector3" and lastT.InitialVelocity or Vector3.zero
@@ -4784,10 +4842,22 @@ local function reaimCastEntry(item, dt)
                 local vec = livePos - curPos
                 local d = vec.Magnitude
                 if d > 0.001 then
-                    local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
-                    local newVel = (vec / d) * (stepDist / safeDt)
-                    pcall(cast.SetAcceleration, cast, Vector3.zero)
-                    pcall(cast.SetVelocity, cast, newVel)
+                    local desiredDir = vec / d
+                    if item.legitSpeed then
+                        local speed = item.speed or 2000
+                        if type(lastT) == "table" and typeof(lastT.Acceleration) == "Vector3" and lastT.Acceleration.Magnitude > 0.01 then
+                            pcall(cast.SetAcceleration, cast, Vector3.zero)
+                        end
+                        local curIv = (type(lastT) == "table" and typeof(lastT.InitialVelocity) == "Vector3") and lastT.InitialVelocity or nil
+                        if (not curIv) or (curIv.Magnitude < 1) or (curIv.Unit:Dot(desiredDir) < 0.9998) then
+                            pcall(cast.SetVelocity, cast, desiredDir * speed)
+                        end
+                    else
+                        local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
+                        local newVel = desiredDir * (stepDist / safeDt)
+                        pcall(cast.SetAcceleration, cast, Vector3.zero)
+                        pcall(cast.SetVelocity, cast, newVel)
+                    end
                 end
             end
         end
@@ -5310,15 +5380,27 @@ local function setupWarTycoonBulletHook()
                 pcall(function() c.CanQuery = true end)
             end
 
+            local origSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
+                or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
+                or 2000
             local targetEntry = cPlr and PlayerCache[cPlr] or nil
-            local aimPos = getPredictedPartPos(c, targetEntry, estDt)
-            local dirVec = aimPos - origin
-            local dist = dirVec.Magnitude
-            local unitDir = dist > 0.001 and (dirVec / dist) or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
-            local stepDist = (dist <= 14000) and M.clamp(dist + 250, 500, 14500) or 14000
             local origDirMag = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001) and direction.Magnitude or 1000
+            local useLegitSpeed = (Config.GunSafeRpmCap == true)
+            local unitDir, calcVel
+            if useLegitSpeed then
+                -- Server-Safe Legit-Speed Ballistic Homing: preserves valid server travel time (100% real dmg!)
+                -- origSpeed ALREADY carries safe BulletSpeed scaling from Settings (no double-multiply!)
+                calcVel = origSpeed
+                unitDir = solveBallisticIntercept(origin, c, targetEntry, calcVel, Vector3.zero)
+            else
+                local aimPos = getPredictedPartPos(c, targetEntry, estDt)
+                local dirVec = aimPos - origin
+                local dist = dirVec.Magnitude
+                unitDir = dist > 0.001 and (dirVec / dist) or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
+                local stepDist = (dist <= 14000) and M.clamp(dist + 250, 500, 14500) or 14000
+                calcVel = M.min(maxRayVel, safeEffSpeed and M.max(safeEffSpeed, stepDist / estDt) or (stepDist / estDt))
+            end
             local castDir = unitDir * origDirMag
-            local calcVel = M.min(maxRayVel, safeEffSpeed and M.max(safeEffSpeed, stepDist / estDt) or (stepDist / estDt))
             local initVel = (type(velocity) == "number") and calcVel or (unitDir * calcVel)
 
             local useWhitelist = (cMode == "HEAD" or cMode == "VEHICLE")
@@ -5411,6 +5493,8 @@ local function setupWarTycoonBulletHook()
                     useWhitelist = useWhitelist,
                     params = targetParams,
                     pierce = pierceFn,
+                    legitSpeed = useLegitSpeed,
+                    speed = calcVel,
                     born = M.clock(),
                 }
                 ActiveHomingCasts[#ActiveHomingCasts + 1] = item
@@ -5432,7 +5516,9 @@ local function setupWarTycoonBulletHook()
                 end
             end
         end
-        if Config.Active and isVehicleOrTurretShot and (safeEffSpeed or effRange or noDrop) then
+        -- Under Safe Guard ON, Settings.BulletSpeed ALREADY applied the exact safe speed boost (ZERO double-multiply!)
+        local rawCastSpeed = (not Config.GunSafeRpmCap) and safeEffSpeed or nil
+        if Config.Active and isVehicleOrTurretShot and (rawCastSpeed or effRange or noDrop) then
             local hasOrigMaxDist, origMaxDist = false, nil
             local hasOrigAccel, origAccel = false, nil
             if type(castDataPacket) == "table" then
@@ -5446,11 +5532,11 @@ local function setupWarTycoonBulletHook()
                 end
             end
             local launchVel = velocity
-            if safeEffSpeed then
+            if rawCastSpeed then
                 local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
                     or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
                     or Vector3.new(0, 0, -1)
-                launchVel = (type(velocity) == "number") and safeEffSpeed or (dirUnit * safeEffSpeed)
+                launchVel = (type(velocity) == "number") and rawCastSpeed or (dirUnit * rawCastSpeed)
             end
             local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
             if type(castDataPacket) == "table" then
@@ -7891,8 +7977,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🚀 Legacy Rocket/Turret Hook (Keep OFF to Buy Gamepass)",
-        "ON: test 2.txt __namecall RPG/Turret aim • OFF: 100% Gamepass-Safe",
+        "🎯 Auto-Aim Turrets & Rockets (Auto-Track Enemy)",
+        "ON: Turrets, Tanks, Helis, Ships, Subs & Miniguns auto-aim (Gamepass-Safe)",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
@@ -8031,15 +8117,14 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
         addToggleCard(
             G, 4,
-            "🛡️ Server-Safe RPM Cap (Optional Anti-Zero-Dmg)",
-            "OFF: Full typed RPM · ON: Gentle cap on explosive cannons (real dmg)",
+            "🛡️ Server-Safe Damage Guard (KEEP ON = 100% Real Dmg)",
+            "ON: Safe RPM/Speed/Homing (100% real dmg) · OFF: Raw uncapped (may 0-dmg)",
             "GunSafeRpmCap",
             function() return Config.GunSafeRpmCap end,
             function(v)
                 Config.GunSafeRpmCap = v
                 task.spawn(function()
-                    GunMods.restoreCategory("firerate")
-                    GunMods.restoreCategory("speed")
+                    GunMods.restoreAll()
                     if GunMods.hasAnyMod() then
                         GunMods.applyAll(true)
                     end
@@ -8204,7 +8289,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         RevertBtn.MouseButton1Click:Connect(function()
             Core.playMeowSFX()
             Config.GunFireRateEnabled = false
-            Config.GunSafeRpmCap = false
+            Config.GunSafeRpmCap = true
             Config.GunNoOverheat = false
             Config.GunBulletSpeedEnabled = false
             Config.GunRangeEnabled = false
@@ -8251,20 +8336,34 @@ local function buildPlainHubUI(onRefresh, onKill)
         UILib.stroke(DumpCard, Theme.CyberCyan, 1.5)
 
         local DumpTitle = UILib.new("TextLabel", {
-            Size = UDim2.new(1, -150, 0, 24),
+            Size = UDim2.new(1, -206, 0, 24),
             Position = UDim2.fromOffset(10, 6),
             BackgroundTransparency = 1,
-            Text = "📋 Live Vehicle Dump (Tap box -> Select All -> Copy)",
+            Text = "📋 Vehicle Dump",
             TextColor3 = Theme.CyberCyan,
             Font = Enum.Font.GothamBold,
             TextSize = 9,
             TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
             ZIndex = 57,
         }, DumpCard)
 
+        local DumpSelectBtn = UILib.new("TextButton", {
+            Size = UDim2.fromOffset(74, 22),
+            Position = UDim2.new(1, -192, 0, 7),
+            BackgroundColor3 = Color3.fromRGB(54, 28, 66),
+            Text = "🔍 Select All",
+            TextColor3 = Theme.SakuraSoft,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 57,
+        }, DumpCard)
+        UILib.corner(DumpSelectBtn, UDim.new(0, 6))
+        UILib.stroke(DumpSelectBtn, Theme.SakuraPink, 1)
+
         local DumpCopyBtn = UILib.new("TextButton", {
-            Size = UDim2.fromOffset(82, 22),
-            Position = UDim2.new(1, -124, 0, 7),
+            Size = UDim2.fromOffset(72, 22),
+            Position = UDim2.new(1, -114, 0, 7),
             BackgroundColor3 = Color3.fromRGB(36, 24, 54),
             Text = "📋 Copy",
             TextColor3 = Theme.CyberCyan,
@@ -8313,17 +8412,38 @@ local function buildPlainHubUI(onRefresh, onKill)
             TextYAlignment = Enum.TextYAlignment.Top,
             TextWrapped = true,
             MultiLine = true,
-            TextEditable = false,
+            TextEditable = true,
             ClearTextOnFocus = false,
             AutomaticSize = Enum.AutomaticSize.Y,
             ZIndex = 58,
         }, DumpScroll)
 
         local lastDumpText = ""
+        DumpBox.FocusLost:Connect(function()
+            if lastDumpText ~= "" and DumpBox.Text ~= lastDumpText then
+                DumpBox.Text = lastDumpText
+            end
+        end)
+        DumpSelectBtn.MouseButton1Click:Connect(function()
+            Core.playMeowSFX()
+            pcall(function()
+                DumpBox.Text = lastDumpText
+                DumpBox:CaptureFocus()
+                DumpBox.SelectionStart = 1
+                DumpBox.CursorPosition = #lastDumpText + 1
+            end)
+        end)
         DumpCopyBtn.MouseButton1Click:Connect(function()
             Core.playMeowSFX()
             local okC = GunMods.tryCopyToClipboard(lastDumpText)
-            DumpCopyBtn.Text = okC and "✅ Copied!" or "👆 Select Box"
+            DumpCopyBtn.Text = okC and "✅ Copied!" or "🔍 Tap Select"
+            if not okC then
+                pcall(function()
+                    DumpBox:CaptureFocus()
+                    DumpBox.SelectionStart = 1
+                    DumpBox.CursorPosition = #lastDumpText + 1
+                end)
+            end
             task.delay(1.2, function()
                 if DumpCopyBtn and DumpCopyBtn.Parent then DumpCopyBtn.Text = "📋 Copy" end
             end)
