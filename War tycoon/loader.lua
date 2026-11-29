@@ -127,6 +127,8 @@ if Env.sneeky_wallcheck == nil then Env.sneeky_wallcheck = true end
 if Env.sneeky_wallbang == nil then Env.sneeky_wallbang = false end
 if Env.sneeky_fov_toggle == nil then Env.sneeky_fov_toggle = true end
 if Env.sneeky_esp == nil then Env.sneeky_esp = true end
+if Env.sneeky_vehicle_esp == nil then Env.sneeky_vehicle_esp = true end
+if Env.sneeky_vehicle_esp_cat_colors == nil then Env.sneeky_vehicle_esp_cat_colors = false end
 
 local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
@@ -312,6 +314,7 @@ local DefaultConfig = {
     HideNameAlias    = "ANONYMOUS",
 
     GunFireRateEnabled    = false,
+    GunFireRateSafeDmg    = true,
     GunFireRateValue      = 1200,
     GunBulletSpeedEnabled = false,
     GunBulletSpeedValue   = 5000,
@@ -321,6 +324,8 @@ local DefaultConfig = {
     GunNoSpread           = false,
     GunNoDrop             = false,
     GunInfAmmo            = false,
+
+    VehicleESPSkipOwn     = true,
 
     ScriptZeroLag    = true,
     AIPerfMode       = false,
@@ -362,6 +367,14 @@ local Runtime = {
         Entries   = {},
         Conn      = nil,
         LeaveConn = nil,
+    },
+    VehicleESP        = {
+        Folder   = nil,
+        Pool     = {},
+        Tracked  = {},
+        Conns    = {},
+        CamConn  = nil,
+        StepConn = nil,
     },
     HookStatus        = "Pending...",
 }
@@ -2620,26 +2633,52 @@ local function worldToScreenInf(cam, worldPos)
 end
 
 local VEHICLE_CONTAINER_NAMES = {
-    ["Boat Workspace"] = true,
-    ["Tank Workspace"] = true,
-    ["Vehicle Workspace"] = true,
+    ["Boat Workspace"]       = true,
+    ["Ship Workspace"]       = true,
+    ["Naval Workspace"]      = true,
+    ["Submarine Workspace"]  = true,
+    ["Tank Workspace"]       = true,
+    ["Vehicle Workspace"]    = true,
     ["Helicopter Workspace"] = true,
+    ["Heli Workspace"]       = true,
     ["Hovercraft Workspace"] = true,
-    ["Plane Workspace"] = true,
-    ["Gunship Workspace"] = true,
-    ["Submarine Workspace"] = true,
-    ["ACS_WorkSpace"] = true,
-    ["Game Systems"] = true,
-    ["Vehicles"] = true,
+    ["Plane Workspace"]      = true,
+    ["Jet Workspace"]        = true,
+    ["Aircraft Workspace"]   = true,
+    ["Gunship Workspace"]    = true,
+    ["Drone Workspace"]      = true,
+    ["Turret Workspace"]     = true,
+    ["ACS_WorkSpace"]        = true,
+    ["Game Systems"]         = true,
+    ["Vehicles"]             = true,
 }
 
 local STOP_CONTAINER_NAMES = {
-    ["Workspace"] = true,
+    ["Workspace"]        = true,
     ["PurchasedObjects"] = true,
-    ["Tycoons"] = true,
+    ["Tycoons"]          = true,
 }
 for k, v in pairs(VEHICLE_CONTAINER_NAMES) do
     STOP_CONTAINER_NAMES[k] = v
+end
+
+local function isVehicleWorkspaceContainer(inst)
+    if not inst then return false end
+    local n = inst.Name
+    if VEHICLE_CONTAINER_NAMES[n] then
+        return n ~= "ACS_WorkSpace" and n ~= "Game Systems"
+    end
+    local nl = n:lower()
+    if nl:find("workspace", 1, true) and not nl:find("acs", 1, true) and not nl:find("fire", 1, true) then
+        if nl:find("heli", 1, true) or nl:find("plane", 1, true) or nl:find("jet", 1, true)
+            or nl:find("air", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true)
+            or nl:find("sub", 1, true) or nl:find("naval", 1, true) or nl:find("tank", 1, true)
+            or nl:find("veh", 1, true) or nl:find("hover", 1, true) or nl:find("gunship", 1, true)
+            or nl:find("drone", 1, true) then
+            return true
+        end
+    end
+    return false
 end
 
 local function getVehicleModelFromPart(part, charToSkip)
@@ -2650,15 +2689,15 @@ local function getVehicleModelFromPart(part, charToSkip)
     local bestModel = nil
     while cur and cur ~= workspace do
         if cur:IsA("Model") and cur ~= charToSkip then
-            if STOP_CONTAINER_NAMES[cur.Name] then
+            if STOP_CONTAINER_NAMES[cur.Name] or isVehicleWorkspaceContainer(cur) then
                 break
             end
             bestModel = cur
             local p = cur.Parent
-            if p == workspace or (p and STOP_CONTAINER_NAMES[p.Name]) then
+            if p == workspace or (p and (STOP_CONTAINER_NAMES[p.Name] or isVehicleWorkspaceContainer(p))) then
                 return cur
             end
-        elseif STOP_CONTAINER_NAMES[cur.Name] then
+        elseif STOP_CONTAINER_NAMES[cur.Name] or isVehicleWorkspaceContainer(cur) then
             break
         end
         cur = cur.Parent
@@ -2669,11 +2708,24 @@ end
 local function getLocalVehicleAndSeat()
     local myEntry = PlayerCache[Player]
     local char = Player.Character
-    local hum = (myEntry and myEntry.hum and myEntry.hum.Parent == char and myEntry.hum) or (char and char:FindFirstChildOfClass("Humanoid"))
+    local hum = (myEntry and myEntry.hum and myEntry.hum.Parent == char and myEntry.hum)
+        or (char and char:FindFirstChildOfClass("Humanoid"))
     local seat = hum and hum.SeatPart
     if seat and seat:IsA("BasePart") then
         local myVeh = getVehicleModelFromPart(seat, char)
         return myVeh, seat
+    end
+    -- Fallback for custom seat/weld rigs where Humanoid.SeatPart is unset
+    local root = (myEntry and myEntry.root and myEntry.root.Parent == char and myEntry.root)
+        or (char and char:FindFirstChild("HumanoidRootPart"))
+    if root then
+        local okW, rootPart = pcall(root.GetRootPart, root)
+        if okW and rootPart and rootPart ~= root and not rootPart:IsDescendantOf(char) then
+            local myVeh = getVehicleModelFromPart(rootPart, char)
+            if myVeh then
+                return myVeh, rootPart
+            end
+        end
     end
     return nil, nil
 end
@@ -2788,22 +2840,43 @@ do
     local TableVault     = vaults.TableVault
     local ValueVault     = vaults.ValueVault
     local AttrVault      = vaults.AttrVault
+    local AmmoTableVault = vaults.AmmoTableVault
     local AmmoValueVault = vaults.AmmoValueVault
     local AmmoAttrVault  = vaults.AmmoAttrVault
 
     local WeaponTablesSet = setmetatable({}, {__mode = "k"})
-    local WeaponTablesList = {}
+    local WeaponTablesList = {} -- entries: {tbl = t, isVehicle = bool}
     local ScannedModules = setmetatable({}, {__mode = "k"})
     local rsScanDone = false
     local watcherConns = {}
+    local lastAutoReloadT = 0
+    local cachedReloadRemotes = nil
+    local lastReloadScanT = -100
 
     local AMMO_KEY_SET = {
-        ammo = true, currentammo = true, mag = true, magazine = true, clip = true,
-        ammoingun = true, ammoinmagazine = true, ammoinmag = true, magammo = true,
-        storedammo = true, reserveammo = true, spareammo = true, ammostorage = true,
-        storageammo = true, ammopool = true, poolammo = true, remainingammo = true,
-        launcherammo = true, turretammo = true, cannonammo = true,
-        rocketammo = true, missileammo = true,
+        ammo = true, currentammo = true, maxammo = true, mag = true, magsize = true,
+        magazine = true, clip = true, clipsize = true, bcount = true,
+        ammoingun = true, ammoinmagazine = true, ammoinmag = true, ammoinclip = true,
+        magammo = true, maxmag = true, storedammo = true, reserveammo = true,
+        spareammo = true, ammostorage = true, storageammo = true, ammopool = true,
+        poolammo = true, remainingammo = true, launcherammo = true, turretammo = true,
+        cannonammo = true, rocketammo = true, missileammo = true,
+        rockets = true, rocketcount = true, maxrockets = true,
+        missiles = true, missilecount = true, maxmissiles = true,
+        torpedoes = true, torpedocount = true, maxtorpedoes = true,
+        bombs = true, bombcount = true, shells = true, shellcount = true,
+        capacity = true, overheatcount = true, maxoverheat = true, maxheat = true,
+    }
+
+    local OVERHEAT_ZERO_KEY_SET = {
+        heat = true, currentheat = true, overheat = true,
+        overheated = true, isoverheated = true,
+    }
+
+    local RELOAD_KEY_SET = {
+        reloadtime = true, reloaddelay = true, reloadcooldown = true,
+        rocketreload = true, missilereload = true, torpedoreload = true,
+        overheattime = true, cooldownrate = true,
     }
 
     local RPM_KEY_SET = {
@@ -2822,11 +2895,28 @@ do
     local DELAY_KEY_SET = {
         firecooldown = true, shootcooldown = true, cooldown = true, firedelay = true,
         shotdelay = true, shootdelay = true, rocketcooldown = true, missilecooldown = true,
-        cannoncooldown = true, turretcooldown = true, burstcooldown = true,
+        cannoncooldown = true, turretcooldown = true, torpedocooldown = true,
+        bombcooldown = true, burstcooldown = true, burstdelay = true,
     }
 
     local HEAT_KEY_SET = {
         heatpershot = true, overheatincrement = true, heatrate = true, heatgain = true,
+    }
+
+    local SPEED_KEY_SET = {
+        bulletspeed = true, velocity = true, muzzlevelocity = true,
+        projectilespeed = true, rocketspeed = true, missilespeed = true,
+        torpedospeed = true, shellspeed = true, bspeed = true,
+    }
+
+    local RANGE_KEY_SET = {
+        range = true, maxrange = true, maxdistance = true, bulletdistance = true,
+        distance = true, rocketrange = true, missilerange = true, torpedorange = true,
+    }
+
+    local DROP_KEY_SET = {
+        bulletdrop = true, drop = true, gravity = true, bulletgravity = true,
+        projectilegravity = true, rocketgravity = true, dropmultiplier = true,
     }
 
     local RECOIL_KEY_SET = {
@@ -2856,17 +2946,17 @@ do
         if raw == nil or raw ~= raw then raw = 1200 end
         local rpm, sps, delay
         if raw == M.huge or raw >= 60000 or raw <= 0 then
-            delay = 0.035
+            delay = 0.03
             sps = 1 / delay
             rpm = 60 / delay
-        elseif raw < 2 then
-            delay = M.max(0.035, raw)
+        elseif raw < 2.5 then
+            delay = M.max(0.03, raw)
             sps = 1 / delay
             rpm = 60 / delay
         else
-            rpm = M.min(raw, 60 / 0.035)
+            rpm = M.min(raw, 60 / 0.03)
             sps = rpm / 60
-            delay = M.max(0.035, 60 / rpm)
+            delay = M.max(0.03, 60 / rpm)
         end
         return rpm, sps, delay
     end
@@ -2895,18 +2985,6 @@ do
         return M.max(1, raw)
     end
 
-    local function isServerRateChecked()
-        if ReplicatedStorage:FindFirstChild("BulletFireSystem") ~= nil then
-            return true
-        end
-        local mods = ReplicatedStorage:FindFirstChild("Modules")
-        local proj = mods and mods:FindFirstChild("Projectile")
-        if proj and proj:FindFirstChild("ShootModule") ~= nil then
-            return true
-        end
-        return false
-    end
-
     local function cloneValue(v)
         if type(v) ~= "table" then return v end
         local c = {}
@@ -2918,7 +2996,8 @@ do
 
     local function isSafeTable(tbl)
         if type(tbl) ~= "table" then return false end
-        if tbl == Config or tbl == DefaultConfig or tbl == Env or tbl == Runtime or tbl == OriginalState or tbl == Core or tbl == Visuals or tbl == GunMods then
+        if tbl == Config or tbl == DefaultConfig or tbl == Env or tbl == Runtime
+            or tbl == OriginalState or tbl == Core or tbl == GunMods then
             return false
         end
         if table and table.isfrozen and table.isfrozen(tbl) then
@@ -2943,14 +3022,14 @@ do
         local count = 0
         for _, v in pairs(tbl) do
             count += 1
-            if count > 60 then break end
+            if count > 80 then break end
             if type(v) == "function" then
                 return false
             elseif checkSubs and type(v) == "table" then
                 local subCount = 0
                 for _, sv in pairs(v) do
                     subCount += 1
-                    if subCount > 30 then break end
+                    if subCount > 35 then break end
                     if type(sv) == "function" then
                         return false
                     end
@@ -2990,6 +3069,11 @@ do
     local PURE_CONFIG_MOD_NAMES = {
         settings = true, acs_settings = true, config = true, configuration = true,
         weaponstats = true, gunstats = true, stats = true, variaveis = true,
+        turretsettings = true, rocketsettings = true, missilesettings = true,
+        torpedosettings = true, weaponsettings = true, gunsettings = true,
+        cannonsettings = true, bombsettings = true, planesettings = true,
+        helisettings = true, boatsettings = true, shipsettings = true,
+        submarinesettings = true, weapons = true, turrets = true,
     }
 
     local function isWeaponConfigModuleName(inst)
@@ -2997,10 +3081,16 @@ do
         local nl = inst.Name:lower()
         if nl:find("handler", 1, true) or nl:find("controller", 1, true)
             or nl:find("client", 1, true) or nl:find("server", 1, true)
-            or nl:find("system", 1, true) or nl:find("redux", 1, true) then
+            or nl:find("system", 1, true) or nl:find("redux", 1, true)
+            or nl:find("sound", 1, true) or nl:find("fx", 1, true) then
             return false
         end
         if PURE_CONFIG_MOD_NAMES[nl] then
+            return true
+        end
+        if nl:find("settings", 1, true) or nl:find("config", 1, true) or nl:find("weapon", 1, true)
+            or nl:find("turret", 1, true) or nl:find("rocket", 1, true) or nl:find("missile", 1, true)
+            or nl:find("torpedo", 1, true) or nl:find("cannon", 1, true) then
             return true
         end
         local p1 = inst.Parent
@@ -3008,8 +3098,9 @@ do
         for _, anc in ipairs({p1, p2}) do
             if anc then
                 local an = anc.Name:lower()
-                if an == "configurations" or an == "settings" then
-                    if inst:FindFirstAncestorOfClass("Tool") or anc == ReplicatedStorage:FindFirstChild("Configurations") or (p2 and p2.Name == "Configurations") then
+                if an == "configurations" or an == "settings" or an == "weapons" or an == "turrets" then
+                    if inst:FindFirstAncestorOfClass("Tool") or anc == ReplicatedStorage:FindFirstChild("Configurations")
+                        or (p2 and p2.Name == "Configurations") then
                         return true
                     end
                     local par = anc.Parent
@@ -3025,38 +3116,29 @@ do
         return false
     end
 
-    local function isWeaponAmmoServerAuthoritative(root)
-        if ReplicatedStorage:FindFirstChild("BulletFireSystem") ~= nil then
-            return true
-        end
-        if not root then return false end
-        if root:FindFirstChild("ACS_Modulo") then
-            for _, d in ipairs(root:GetDescendants()) do
-                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-                    return true
-                end
+    local function isVehicleRelatedInstance(inst)
+        local cur = inst
+        while cur and cur ~= game do
+            local nl = cur.Name:lower()
+            if nl:find("heli", 1, true) or nl:find("plane", 1, true) or nl:find("jet", 1, true)
+                or nl:find("ship", 1, true) or nl:find("boat", 1, true) or nl:find("sub", 1, true)
+                or nl:find("tank", 1, true) or nl:find("turret", 1, true) or nl:find("gunship", 1, true)
+                or nl:find("hover", 1, true) or nl:find("vehicle", 1, true) or nl:find("rocket", 1, true)
+                or nl:find("missile", 1, true) or nl:find("torpedo", 1, true) then
+                return true
             end
-        end
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-                local nl = d.Name:lower()
-                if nl:find("reload", 1, true) or nl:find("firebullet", 1, true)
-                    or nl:find("serverbullet", 1, true) or nl:find("bullet", 1, true)
-                    or nl:find("shoot", 1, true) or nl:find("fire", 1, true)
-                    or nl:find("ammo", 1, true) then
-                    return true
-                end
-            end
+            cur = cur.Parent
         end
         return false
     end
 
-    local function classifyModKey(kl, _strictCtx)
+    local function classifyModKey(kl, isVehicleCtx)
         if type(kl) ~= "string" or kl == "" then return nil, nil end
         if kl:find("accuracy", 1, true) or kl:find("recovery", 1, true) or kl:find("decay", 1, true)
             or kl:find("damp", 1, true) or kl:find("sound", 1, true) or kl:find("audio", 1, true)
             or kl:find("anim", 1, true) or kl:find("cost", 1, true) or kl:find("price", 1, true)
-            or kl:find("walkspeed", 1, true) or kl:find("jumppower", 1, true) or kl:find("lockon", 1, true) then
+            or kl:find("walkspeed", 1, true) or kl:find("jumppower", 1, true) or kl:find("lockon", 1, true)
+            or kl:find("maxspeed", 1, true) or kl:find("turnspeed", 1, true) or kl:find("flyspeed", 1, true) then
             return nil, nil
         end
         if RPM_KEY_SET[kl] then
@@ -3069,23 +3151,46 @@ do
             return "firerate", "delay"
         elseif HEAT_KEY_SET[kl] then
             return "firerate", "zero"
+        elseif RELOAD_KEY_SET[kl] then
+            return "ammo", "reload"
+        elseif OVERHEAT_ZERO_KEY_SET[kl] then
+            return "ammo", "overheat_zero"
+        elseif SPEED_KEY_SET[kl] then
+            if isVehicleCtx or kl ~= "velocity" then
+                return "speed", "speed"
+            end
+        elseif RANGE_KEY_SET[kl] then
+            return "range", "range"
+        elseif DROP_KEY_SET[kl] then
+            return "drop", "zero"
         elseif RECOIL_KEY_SET[kl] then
             return "recoil", (kl == "canrecoil" or kl == "recoilenabled") and "bool" or "zero"
         elseif SPREAD_KEY_SET[kl] then
             return "spread", "zero"
+        elseif kl == "firemode" or kl == "mode" then
+            return "firerate", "auto_mode"
         end
         return nil, nil
     end
 
-    local function computeModdedValue(cat, mode, origVal)
+    local function computeModdedValue(cat, mode, origVal, isVehicleCtx)
         local t = typeof(origVal)
         if cat == "firerate" then
             if not Config.GunFireRateEnabled then return nil end
-            local _, _, desiredDelay = GunMods.getFireRates()
+            if mode == "auto_mode" then
+                if t == "string" then
+                    local low = origVal:lower()
+                    if low == "semi" or low == "burst" or low == "single" then
+                        return "Auto"
+                    end
+                end
+                return nil
+            end
             if t ~= "number" or origVal ~= origVal or origVal <= 0 then return nil end
             if mode == "zero" then
                 return 0
             end
+            local _, _, desiredDelay = GunMods.getFireRates()
             local origDelay, unitKind
             if mode == "delay" then
                 origDelay = origVal
@@ -3097,7 +3202,7 @@ do
                 origDelay = 60 / origVal
                 unitKind = "rpm"
             else
-                if origVal < 12 then
+                if origVal <= 2.5 then
                     origDelay = origVal
                     unitKind = "delay"
                 else
@@ -3105,9 +3210,18 @@ do
                     unitKind = "rpm"
                 end
             end
+
+            -- Server-rate anti-ghost clamp:
+            -- Handheld guns in War Tycoon drop damage if fired significantly faster than server FireRate.
+            -- Safe Damage Mode clamps handhelds to 0.92x delay (within latency tolerance) and vehicles to 0.45x.
+            -- Disabling Safe Damage Mode applies the raw requested delay.
             local effDelay = desiredDelay
-            if isServerRateChecked() and desiredDelay < origDelay then
-                effDelay = M.max(desiredDelay, origDelay * 0.65, 0.04)
+            if Config.GunFireRateSafeDmg and desiredDelay < origDelay then
+                if isVehicleCtx then
+                    effDelay = M.max(desiredDelay, origDelay * 0.45, 0.03)
+                else
+                    effDelay = M.max(desiredDelay, origDelay * 0.92, 0.035)
+                end
             end
             if unitKind == "delay" then
                 return effDelay
@@ -3115,6 +3229,28 @@ do
                 return 1 / effDelay
             else
                 return 60 / effDelay
+            end
+        elseif cat == "speed" then
+            if not Config.GunBulletSpeedEnabled or t ~= "number" or origVal <= 0 then return nil end
+            local eff = GunMods.getEffSpeed()
+            return eff and M.max(origVal, eff) or nil
+        elseif cat == "range" then
+            if not Config.GunRangeEnabled or t ~= "number" or origVal <= 0 then return nil end
+            local eff = GunMods.getEffRange()
+            return eff and M.max(origVal, eff) or nil
+        elseif cat == "drop" then
+            if not Config.GunNoDrop then return nil end
+            if t == "number" then return 0
+            elseif t == "Vector3" then return Vector3.zero end
+        elseif cat == "ammo" then
+            if not Config.GunInfAmmo then return nil end
+            if mode == "overheat_zero" then
+                if t == "number" then return 0
+                elseif t == "boolean" then return false end
+            elseif mode == "reload" then
+                if t == "number" and origVal > 0 then
+                    return isVehicleCtx and 0.05 or M.min(origVal, 0.1)
+                end
             end
         elseif cat == "recoil" then
             if not Config.GunNoRecoil then return nil end
@@ -3156,76 +3292,117 @@ do
         end
     end
 
-    local function patchTable(tbl, strictCtx, depth)
-        if depth > 3 or not isPureDataTable(tbl, false) or isChassisTable(tbl) then return end
+    local function patchTable(tbl, isVehicleCtx, depth)
+        if depth > 4 or not isPureDataTable(tbl, false) or isChassisTable(tbl) then return end
         for k, v in pairs(tbl) do
             if type(k) == "string" then
                 local kl = k:lower()
-                local cat, mode = classifyModKey(kl, strictCtx)
-                if cat then
-                    local bv = TableVault[tbl]
-                    local savedOrig = (bv and bv[k] and bv[k].orig ~= nil) and bv[k].orig or v
-                    local newVal = computeModdedValue(cat, mode, savedOrig)
-                    if newVal == "__RECURSE__" then
-                        patchTableSubZero(v, cat, depth + 1)
-                    elseif newVal ~= nil and v ~= newVal then
-                        if not bv then bv = {}; TableVault[tbl] = bv end
-                        if not bv[k] then bv[k] = {cat = cat, orig = cloneValue(v)} end
-                        pcall(function() tbl[k] = newVal end)
+                if Config.GunInfAmmo and AMMO_KEY_SET[kl] and type(v) == "number" and v >= 0 then
+                    local av = AmmoTableVault[tbl]
+                    if not av then av = {}; AmmoTableVault[tbl] = av end
+                    if av[k] == nil then av[k] = v end
+                    if v ~= 99999 then
+                        pcall(function() tbl[k] = 99999 end)
                     end
-                elseif type(v) == "table" and isPureDataTable(v, true) then
-                    if kl == "settings" or kl == "stats" or kl == "config" or kl == "configuration" or kl == "variables" or kl == "variaveis" or kl == "bulletsettings" or kl == "rocketsettings" then
-                        patchTable(v, true, depth + 1)
+                else
+                    local cat, mode = classifyModKey(kl, isVehicleCtx)
+                    if cat then
+                        local bv = TableVault[tbl]
+                        local savedOrig = (bv and bv[k] and bv[k].orig ~= nil) and bv[k].orig or v
+                        local newVal = computeModdedValue(cat, mode, savedOrig, isVehicleCtx)
+                        if newVal == "__RECURSE__" then
+                            patchTableSubZero(v, cat, depth + 1)
+                        elseif newVal ~= nil and v ~= newVal then
+                            if not bv then bv = {}; TableVault[tbl] = bv end
+                            if not bv[k] then bv[k] = {cat = cat, orig = cloneValue(v)} end
+                            pcall(function() tbl[k] = newVal end)
+                        end
+                    elseif type(v) == "table" and isPureDataTable(v, true) then
+                        if kl == "settings" or kl == "stats" or kl == "config" or kl == "configuration"
+                            or kl == "variables" or kl == "variaveis" or kl == "bulletsettings"
+                            or kl == "rocketsettings" or kl == "missilesettings" or kl == "torpedosettings"
+                            or kl == "turretsettings" or kl == "weapons" or kl == "turrets" then
+                            patchTable(v, isVehicleCtx, depth + 1)
+                        end
                     end
                 end
             end
         end
     end
 
-    local function restoreRootAmmo(root)
-        if not (root and root.Parent) then return end
-        for valObj, orig in pairs(AmmoValueVault) do
-            if valObj and valObj.Parent and (valObj == root or valObj:IsDescendantOf(root)) then
-                pcall(function() valObj.Value = orig end)
-                AmmoValueVault[valObj] = nil
+    local function getReloadRemotes()
+        local now = M.clock()
+        if cachedReloadRemotes and (now - lastReloadScanT) < 5.0 then
+            return cachedReloadRemotes
+        end
+        lastReloadScanT = now
+        local found = {}
+        for _, folderName in ipairs({"BulletFireSystem", "ACS_Engine", "WeaponsSystem", "Remotes", "GunSystem"}) do
+            local f = ReplicatedStorage:FindFirstChild(folderName)
+            if f then
+                for _, d in ipairs(f:GetDescendants()) do
+                    if d:IsA("RemoteEvent") and d.Name:lower():find("reload", 1, true) then
+                        found[#found + 1] = d
+                    end
+                end
             end
         end
-        for inst, attrs in pairs(AmmoAttrVault) do
-            if inst and inst.Parent and (inst == root or inst:IsDescendantOf(root)) then
-                for attrName, orig in pairs(attrs) do
-                    pcall(inst.SetAttribute, inst, attrName, orig)
-                end
-                AmmoAttrVault[inst] = nil
+        cachedReloadRemotes = found
+        return found
+    end
+
+    local function trySilentServerReload(tool)
+        if not (tool and tool:IsA("Tool") and tool.Parent == Player.Character) then return end
+        local now = M.clock()
+        if (now - lastAutoReloadT) < 0.35 then return end
+        lastAutoReloadT = now
+        for _, d in ipairs(tool:GetDescendants()) do
+            if d:IsA("RemoteEvent") and d.Name:lower():find("reload", 1, true) then
+                pcall(d.FireServer, d, tool)
+                return
+            end
+        end
+        for _, r in ipairs(getReloadRemotes()) do
+            if r and r.Parent then
+                pcall(r.FireServer, r, tool)
             end
         end
     end
 
-    local function patchInstanceTree(root, strictCtx, applyAmmo)
+    local function patchInstanceTree(root, isVehicleCtx, applyAmmo)
         if not (root and root.Parent) then return end
-        local serverAuthAmmo = applyAmmo and Config.GunInfAmmo and isWeaponAmmoServerAuthoritative(root)
-        if serverAuthAmmo then
-            restoreRootAmmo(root)
-        end
-        local allowClientAmmo = applyAmmo and Config.GunInfAmmo and not serverAuthAmmo
+        local allowAmmo = applyAmmo and Config.GunInfAmmo
 
         local function processInst(inst)
             local okA, attrs = pcall(inst.GetAttributes, inst)
             if okA and type(attrs) == "table" then
                 for attrName, attrVal in pairs(attrs) do
                     local kl = tostring(attrName):lower()
-                    if allowClientAmmo and AMMO_KEY_SET[kl] and type(attrVal) == "number" then
+                    if allowAmmo and AMMO_KEY_SET[kl] and type(attrVal) == "number" then
+                        if not isVehicleCtx and attrVal <= 1 and root:IsA("Tool") then
+                            trySilentServerReload(root)
+                        end
                         local av = AmmoAttrVault[inst]
                         if not av then av = {}; AmmoAttrVault[inst] = av end
                         if av[attrName] == nil then av[attrName] = attrVal end
                         if attrVal ~= 99999 then
                             pcall(inst.SetAttribute, inst, attrName, 99999)
                         end
+                    elseif allowAmmo and OVERHEAT_ZERO_KEY_SET[kl] then
+                        local av = AmmoAttrVault[inst]
+                        if not av then av = {}; AmmoAttrVault[inst] = av end
+                        if av[attrName] == nil then av[attrName] = attrVal end
+                        if type(attrVal) == "number" and attrVal ~= 0 then
+                            pcall(inst.SetAttribute, inst, attrName, 0)
+                        elseif type(attrVal) == "boolean" and attrVal ~= false then
+                            pcall(inst.SetAttribute, inst, attrName, false)
+                        end
                     else
-                        local cat, mode = classifyModKey(kl, strictCtx)
+                        local cat, mode = classifyModKey(kl, isVehicleCtx)
                         if cat then
                             local av = AttrVault[inst]
                             local savedOrig = (av and av[attrName] and av[attrName].orig ~= nil) and av[attrName].orig or attrVal
-                            local newVal = computeModdedValue(cat, mode, savedOrig)
+                            local newVal = computeModdedValue(cat, mode, savedOrig, isVehicleCtx)
                             if newVal ~= nil and newVal ~= "__RECURSE__" and attrVal ~= newVal then
                                 if not av then av = {}; AttrVault[inst] = av end
                                 if not av[attrName] then av[attrName] = {cat = cat, orig = attrVal} end
@@ -3235,25 +3412,39 @@ do
                     end
                 end
             end
-            if inst:IsA("IntValue") or inst:IsA("NumberValue") or inst:IsA("BoolValue") or inst:IsA("Vector3Value") then
+
+            if inst:IsA("IntValue") or inst:IsA("NumberValue") or inst:IsA("BoolValue") or inst:IsA("Vector3Value") or inst:IsA("StringValue") then
                 local kl = inst.Name:lower()
-                if allowClientAmmo and AMMO_KEY_SET[kl] and (inst:IsA("IntValue") or inst:IsA("NumberValue")) then
+                if allowAmmo and AMMO_KEY_SET[kl] and (inst:IsA("IntValue") or inst:IsA("NumberValue")) then
+                    if not isVehicleCtx and inst.Value <= 1 and root:IsA("Tool") then
+                        trySilentServerReload(root)
+                    end
                     if AmmoValueVault[inst] == nil then
                         AmmoValueVault[inst] = inst.Value
                     end
                     if inst.Value ~= 99999 then
                         pcall(function() inst.Value = 99999 end)
                     end
+                elseif allowAmmo and OVERHEAT_ZERO_KEY_SET[kl] then
+                    if AmmoValueVault[inst] == nil then
+                        AmmoValueVault[inst] = inst.Value
+                    end
+                    if (inst:IsA("IntValue") or inst:IsA("NumberValue")) and inst.Value ~= 0 then
+                        pcall(function() inst.Value = 0 end)
+                    elseif inst:IsA("BoolValue") and inst.Value ~= false then
+                        pcall(function() inst.Value = false end)
+                    end
                 else
-                    local cat, mode = classifyModKey(kl, strictCtx)
+                    local cat, mode = classifyModKey(kl, isVehicleCtx)
                     if cat then
                         local rec = ValueVault[inst]
                         local savedOrig = (rec and rec.orig ~= nil) and rec.orig or inst.Value
-                        local newVal = computeModdedValue(cat, mode, savedOrig)
+                        local newVal = computeModdedValue(cat, mode, savedOrig, isVehicleCtx)
                         if newVal ~= nil and newVal ~= "__RECURSE__" then
                             local okType = (inst:IsA("BoolValue") and type(newVal) == "boolean")
                                 or ((inst:IsA("IntValue") or inst:IsA("NumberValue")) and type(newVal) == "number")
                                 or (inst:IsA("Vector3Value") and typeof(newVal) == "Vector3")
+                                or (inst:IsA("StringValue") and type(newVal) == "string")
                             if okType and inst.Value ~= newVal then
                                 if not rec then
                                     ValueVault[inst] = {cat = cat, orig = savedOrig}
@@ -3267,11 +3458,12 @@ do
                 ScannedModules[inst] = true
                 local okR, tbl = pcall(require, inst)
                 if okR and type(tbl) == "table" and isPureDataTable(tbl, true) then
+                    local vehMod = isVehicleCtx or isVehicleRelatedInstance(inst)
                     if not WeaponTablesSet[tbl] then
                         WeaponTablesSet[tbl] = true
-                        WeaponTablesList[#WeaponTablesList + 1] = tbl
+                        WeaponTablesList[#WeaponTablesList + 1] = {tbl = tbl, isVehicle = vehMod}
                     end
-                    patchTable(tbl, true, 0)
+                    patchTable(tbl, vehMod, 0)
                 end
             end
         end
@@ -3286,35 +3478,46 @@ do
         if rsScanDone then return end
         rsScanDone = true
         task.spawn(function()
-            local cfgRoot = ReplicatedStorage:FindFirstChild("Configurations")
-            local list = cfgRoot and cfgRoot:GetDescendants() or ReplicatedStorage:GetDescendants()
-            for idx, inst in ipairs(list) do
-                if not Config.Active then break end
-                if inst:IsA("ModuleScript") and not ScannedModules[inst] and isWeaponConfigModuleName(inst) then
-                    ScannedModules[inst] = true
-                    local okR, tbl = pcall(require, inst)
-                    if okR and type(tbl) == "table" and isPureDataTable(tbl, true) and not isChassisTable(tbl) then
-                        if not WeaponTablesSet[tbl] then
-                            WeaponTablesSet[tbl] = true
-                            WeaponTablesList[#WeaponTablesList + 1] = tbl
+            local roots = {}
+            for _, name in ipairs({"Configurations", "RocketSystem", "TurretSystem", "BulletFireSystem", "ACS_Engine", "WeaponsSystem"}) do
+                local f = ReplicatedStorage:FindFirstChild(name)
+                if f then roots[#roots + 1] = f end
+            end
+            if #roots == 0 then
+                roots[1] = ReplicatedStorage
+            end
+            local count = 0
+            for _, root in ipairs(roots) do
+                for _, inst in ipairs(root:GetDescendants()) do
+                    if not Config.Active then return end
+                    count += 1
+                    if inst:IsA("ModuleScript") and not ScannedModules[inst] and isWeaponConfigModuleName(inst) then
+                        ScannedModules[inst] = true
+                        local okR, tbl = pcall(require, inst)
+                        if okR and type(tbl) == "table" and isPureDataTable(tbl, true) and not isChassisTable(tbl) then
+                            local vehMod = isVehicleRelatedInstance(inst)
+                            if not WeaponTablesSet[tbl] then
+                                WeaponTablesSet[tbl] = true
+                                WeaponTablesList[#WeaponTablesList + 1] = {tbl = tbl, isVehicle = vehMod}
+                            end
+                            patchTable(tbl, vehMod, 0)
                         end
-                        patchTable(tbl, true, 0)
                     end
-                end
-                if idx % 200 == 0 then
-                    task.wait()
+                    if count % 180 == 0 then
+                        task.wait()
+                    end
                 end
             end
         end)
     end
 
     function GunMods.hasAnyTableMod()
-        return Config.GunFireRateEnabled or Config.GunNoRecoil or Config.GunNoSpread
+        return Config.GunFireRateEnabled or Config.GunBulletSpeedEnabled or Config.GunRangeEnabled
+            or Config.GunNoRecoil or Config.GunNoSpread or Config.GunNoDrop
     end
 
     function GunMods.hasAnyMod()
-        return Config.GunFireRateEnabled or Config.GunBulletSpeedEnabled or Config.GunRangeEnabled
-            or Config.GunNoRecoil or Config.GunNoSpread or Config.GunNoDrop
+        return GunMods.hasAnyTableMod() or Config.GunInfAmmo
     end
 
     function GunMods.stepAmmo()
@@ -3323,7 +3526,7 @@ do
         if char then
             for _, ch in ipairs(char:GetChildren()) do
                 if ch:IsA("Tool") then
-                    patchInstanceTree(ch, true, true)
+                    patchInstanceTree(ch, false, true)
                 end
             end
         end
@@ -3331,7 +3534,7 @@ do
         if bp then
             for _, ch in ipairs(bp:GetChildren()) do
                 if ch:IsA("Tool") then
-                    patchInstanceTree(ch, true, true)
+                    patchInstanceTree(ch, false, true)
                 end
             end
         end
@@ -3339,9 +3542,20 @@ do
         if myVeh and myVeh.Parent then
             patchInstanceTree(myVeh, true, true)
         end
+        for _, entry in ipairs(WeaponTablesList) do
+            patchTable(entry.tbl, entry.isVehicle, 0)
+        end
     end
 
     function GunMods.restoreAmmo()
+        for tbl, keys in pairs(AmmoTableVault) do
+            if isSafeTable(tbl) then
+                for k, orig in pairs(keys) do
+                    pcall(function() tbl[k] = orig end)
+                end
+            end
+            AmmoTableVault[tbl] = nil
+        end
         for valObj, orig in pairs(AmmoValueVault) do
             pcall(function()
                 if valObj and valObj.Parent then
@@ -3358,13 +3572,10 @@ do
             end
             AmmoAttrVault[inst] = nil
         end
+        GunMods.restoreCategory("ammo")
     end
 
     function GunMods.restoreCategory(cat)
-        if cat == "ammo" then
-            GunMods.restoreAmmo()
-            return
-        end
         for tbl, keys in pairs(TableVault) do
             if isSafeTable(tbl) then
                 for k, rec in pairs(keys) do
@@ -3402,14 +3613,12 @@ do
     end
 
     function GunMods.applyAll()
-        if not Config.Active then return end
-        local anyTableMod = GunMods.hasAnyTableMod()
-        if not anyTableMod and not Config.GunInfAmmo then return end
+        if not Config.Active or not GunMods.hasAnyMod() then return end
         local char = Player.Character
         if char then
             for _, ch in ipairs(char:GetChildren()) do
                 if ch:IsA("Tool") then
-                    patchInstanceTree(ch, true, Config.GunInfAmmo)
+                    patchInstanceTree(ch, false, Config.GunInfAmmo)
                 end
             end
         end
@@ -3417,7 +3626,7 @@ do
         if bp then
             for _, ch in ipairs(bp:GetChildren()) do
                 if ch:IsA("Tool") then
-                    patchInstanceTree(ch, true, Config.GunInfAmmo)
+                    patchInstanceTree(ch, false, Config.GunInfAmmo)
                 end
             end
         end
@@ -3425,15 +3634,10 @@ do
         if myVeh and myVeh.Parent then
             patchInstanceTree(myVeh, true, Config.GunInfAmmo)
         end
-        if anyTableMod then
-            for _, tbl in ipairs(WeaponTablesList) do
-                patchTable(tbl, true, 0)
-            end
-            discoverRsWeaponModulesAsync()
+        for _, entry in ipairs(WeaponTablesList) do
+            patchTable(entry.tbl, entry.isVehicle, 0)
         end
-        if Config.GunInfAmmo then
-            GunMods.stepAmmo()
-        end
+        discoverRsWeaponModulesAsync()
     end
 
     function GunMods.restoreAll()
@@ -3455,7 +3659,7 @@ do
         local function watchBox(box)
             if not box then return end
             watcherConns[#watcherConns + 1] = Core.trackCombat(box.ChildAdded:Connect(function(ch)
-                if Config.Active and ch and (ch:IsA("Tool") or ch:IsA("Humanoid")) and (GunMods.hasAnyTableMod() or Config.GunInfAmmo) then
+                if Config.Active and ch and (ch:IsA("Tool") or ch:IsA("Humanoid")) and GunMods.hasAnyMod() then
                     task.defer(GunMods.applyAll)
                 end
             end))
@@ -3466,17 +3670,16 @@ do
             watchBox(newChar)
             task.defer(function()
                 watchBox(Player:FindFirstChildOfClass("Backpack"))
-                if Config.Active and (GunMods.hasAnyTableMod() or Config.GunInfAmmo) then
+                if Config.Active and GunMods.hasAnyMod() then
                     GunMods.applyAll()
                 end
             end)
         end))
         local lastAmmoTick, lastVehSeen = 0, nil
         watcherConns[#watcherConns + 1] = Core.trackCombat(RunService.Heartbeat:Connect(function()
-            if not Config.Active then return end
-            if not (GunMods.hasAnyTableMod() or Config.GunInfAmmo) then return end
+            if not Config.Active or not GunMods.hasAnyMod() then return end
             local now = M.clock()
-            if (now - lastAmmoTick) >= 0.25 then
+            if (now - lastAmmoTick) >= 0.20 then
                 lastAmmoTick = now
                 local curVeh = getLocalVehicleAndSeat()
                 if curVeh ~= lastVehSeen then
@@ -3491,11 +3694,6 @@ do
             end
         end))
     end
-
-    GunMods.restoreCategory("speed")
-    GunMods.restoreCategory("range")
-    GunMods.restoreCategory("drop")
-    GunMods.restoreAmmo()
 end
 
 local rp = RaycastParams.new()
@@ -3510,23 +3708,29 @@ local cachedTargetPart, cachedTargetPos, cachedTargetPlayer, cachedTargetChar, c
 local function raycastInfinite(origin, targetPos, params)
     local delta = targetPos - origin
     local totalDist = delta.Magnitude
+    local refs = Env.__YUI_WT_LIVE_REFS
+    if refs then refs.internalRay = true end
+    local res = nil
     if totalDist <= MAX_RAY_SEG then
-        return workspace:Raycast(origin, delta, params)
-    end
-    local unit = delta / totalDist
-    local curOrigin = origin
-    local remaining = totalDist
-    for _ = 1, 20 do
-        if remaining <= 0.05 then break end
-        local segLen = M.min(remaining, MAX_RAY_SEG)
-        local hit = workspace:Raycast(curOrigin, unit * segLen, params)
-        if hit then
-            return hit
+        res = workspace:Raycast(origin, delta, params)
+    else
+        local unit = delta / totalDist
+        local curOrigin = origin
+        local remaining = totalDist
+        for _ = 1, 20 do
+            if remaining <= 0.05 then break end
+            local segLen = M.min(remaining, MAX_RAY_SEG)
+            local hit = workspace:Raycast(curOrigin, unit * segLen, params)
+            if hit then
+                res = hit
+                break
+            end
+            curOrigin = curOrigin + unit * segLen
+            remaining -= segLen
         end
-        curOrigin = curOrigin + unit * segLen
-        remaining -= segLen
     end
-    return nil
+    if refs then refs.internalRay = false end
+    return res
 end
 
 local function refreshRayFilter(char)
@@ -4096,21 +4300,23 @@ local function resolveVehicleMuzzlePos(myVeh, camPos)
         for _, d in ipairs(myVeh:GetDescendants()) do
             if d:IsA("BasePart") then
                 local ln = d.Name:lower()
-                if ln:find("muzzle") or ln:find("firepoint") or ln:find("smokepart") then
-                    cachedMuzzlePart = d
-                    bestScore = 3
-                    break
-                elseif bestScore < 2 and (ln:find("barrel") or ln:find("cannon")) then
-                    cachedMuzzlePart = d
-                    bestScore = 2
-                elseif bestScore < 1 and ln:find("turret") then
-                    cachedMuzzlePart = d
-                    bestScore = 1
+                if not ln:find("smoke", 1, true) and not ln:find("exhaust", 1, true) then
+                    if ln:find("firepoint", 1, true) or ln:find("muzzle", 1, true) or ln:find("gunpoint", 1, true) then
+                        cachedMuzzlePart = d
+                        bestScore = 4
+                        break
+                    elseif bestScore < 3 and (ln:find("rocketpoint", 1, true) or ln:find("missilepoint", 1, true) or ln:find("torpedopoint", 1, true)) then
+                        cachedMuzzlePart = d
+                        bestScore = 3
+                    elseif bestScore < 2 and (ln:find("barrel", 1, true) or ln:find("cannon", 1, true) or ln:find("minigun", 1, true)) then
+                        cachedMuzzlePart = d
+                        bestScore = 2
+                    elseif bestScore < 1 and ln:find("turret", 1, true) then
+                        cachedMuzzlePart = d
+                        bestScore = 1
+                    end
                 end
             end
-        end
-        if not cachedMuzzlePart then
-            cachedMuzzlePart = myVeh.PrimaryPart
         end
     end
     if cachedMuzzlePart and cachedMuzzlePart.Parent then
@@ -4163,40 +4369,73 @@ end
 
 local LiveHookRefs = Env.__YUI_WT_LIVE_REFS
 if type(LiveHookRefs) ~= "table" then
-    LiveHookRefs = {
-        active = false,
-        silentAim = false,
-        vehActive = false,
-        hasRocketTarget = false,
-        isGuided = false,
-        cam = nil,
-        camPos = Vector3.zero,
-        aimPos = Vector3.zero,
-        rocketOrigin = Vector3.zero,
-        rocketAimDir = Vector3.new(0, 0, -1),
-        rocketAimPt = Vector3.zero,
-        localMouse = nil,
-        fireRocketRemote = nil,
-        overHub = false,
-        textBoxFocused = false,
-        scX = 0, scY = 0,
-        vpX = 0, vpY = 0,
-        mrX = 0, mrY = 0,
-        miX = 0, miY = 0,
-        lastRefRefresh = -100,
-    }
+    LiveHookRefs = {}
 end
+if LiveHookRefs.active == nil then LiveHookRefs.active = false end
+if LiveHookRefs.silentAim == nil then LiveHookRefs.silentAim = false end
+if LiveHookRefs.vehActive == nil then LiveHookRefs.vehActive = false end
+if LiveHookRefs.inVehicle == nil then LiveHookRefs.inVehicle = false end
+if LiveHookRefs.hasRocketTarget == nil then LiveHookRefs.hasRocketTarget = false end
+if LiveHookRefs.isGuided == nil then LiveHookRefs.isGuided = false end
+if LiveHookRefs.internalRay == nil then LiveHookRefs.internalRay = false end
+if LiveHookRefs.camPos == nil then LiveHookRefs.camPos = Vector3.zero end
+if LiveHookRefs.camLook == nil then LiveHookRefs.camLook = Vector3.new(0, 0, -1) end
+if LiveHookRefs.aimPos == nil then LiveHookRefs.aimPos = Vector3.zero end
+if LiveHookRefs.rocketOrigin == nil then LiveHookRefs.rocketOrigin = Vector3.zero end
+if LiveHookRefs.rocketAimDir == nil then LiveHookRefs.rocketAimDir = Vector3.new(0, 0, -1) end
+if LiveHookRefs.rocketAimPt == nil then LiveHookRefs.rocketAimPt = Vector3.zero end
+if LiveHookRefs.combatRemotes == nil then LiveHookRefs.combatRemotes = setmetatable({}, {__mode = "k"}) end
+if LiveHookRefs.lastRefRefresh == nil then LiveHookRefs.lastRefRefresh = -100 end
+if LiveHookRefs.scX == nil then LiveHookRefs.scX = 0 end
+if LiveHookRefs.scY == nil then LiveHookRefs.scY = 0 end
+if LiveHookRefs.vpX == nil then LiveHookRefs.vpX = 0 end
+if LiveHookRefs.vpY == nil then LiveHookRefs.vpY = 0 end
+if LiveHookRefs.mrX == nil then LiveHookRefs.mrX = 0 end
+if LiveHookRefs.mrY == nil then LiveHookRefs.mrY = 0 end
+if LiveHookRefs.miX == nil then LiveHookRefs.miX = 0 end
+if LiveHookRefs.miY == nil then LiveHookRefs.miY = 0 end
 Env.__YUI_WT_LIVE_REFS = LiveHookRefs
+
+local COMBAT_REMOTE_NS = {
+    "RocketSystem", "TurretSystem", "BulletFireSystem", "PlaneSystem",
+    "HeliSystem", "HelicopterSystem", "ShipSystem", "BoatSystem",
+    "SubmarineSystem", "WeaponsSystem", "ACS_Engine", "VehicleSystem",
+}
+
+local function refreshCombatRemotes()
+    local map = setmetatable({}, {__mode = "k"})
+    for _, nsName in ipairs(COMBAT_REMOTE_NS) do
+        local ns = ReplicatedStorage:FindFirstChild(nsName)
+        if ns then
+            for _, d in ipairs(ns:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                    local nl = d.Name:lower()
+                    if nl:find("fire", 1, true) or nl:find("rocket", 1, true)
+                        or nl:find("missile", 1, true) or nl:find("torpedo", 1, true)
+                        or nl:find("shoot", 1, true) or nl:find("turret", 1, true)
+                        or nl:find("bomb", 1, true) or nl:find("bullet", 1, true) then
+                        if not nl:find("flare", 1, true) and not nl:find("smoke", 1, true) and not nl:find("reload", 1, true) then
+                            map[d] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local rs = ReplicatedStorage:FindFirstChild("RocketSystem")
+    local ev = rs and rs:FindFirstChild("Events")
+    LiveHookRefs.fireRocketRemote = ev and ev:FindFirstChild("FireRocket") or nil
+    if LiveHookRefs.fireRocketRemote then
+        map[LiveHookRefs.fireRocketRemote] = true
+    end
+    LiveHookRefs.combatRemotes = map
+end
 
 local function updateVehicleAimState()
     local now = M.clock()
-    if (now - (LiveHookRefs.lastRefRefresh or -100)) >= 1.5 then
+    if (now - (LiveHookRefs.lastRefRefresh or -100)) >= 2.0 then
         LiveHookRefs.lastRefRefresh = now
-        if not (LiveHookRefs.fireRocketRemote and LiveHookRefs.fireRocketRemote.Parent) then
-            local rs = ReplicatedStorage:FindFirstChild("RocketSystem")
-            local ev = rs and rs:FindFirstChild("Events")
-            LiveHookRefs.fireRocketRemote = ev and ev:FindFirstChild("FireRocket") or nil
-        end
+        refreshCombatRemotes()
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
         end
@@ -4215,6 +4454,7 @@ local function updateVehicleAimState()
     LiveHookRefs.silentAim = (Env.sneeky_silent_aim == true)
     LiveHookRefs.cam = cam
     LiveHookRefs.camPos = (cam and cam.CFrame.Position) or Vector3.zero
+    LiveHookRefs.camLook = (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
     LiveHookRefs.mrX = mouseLoc.X
     LiveHookRefs.mrY = mouseLoc.Y
     LiveHookRefs.miX = mouseLoc.X - inset.X
@@ -4232,22 +4472,28 @@ local function updateVehicleAimState()
 
     if not (Config.Active and Env.sneeky_silent_aim and cam) then
         VehicleAimState.active = false
+        VehicleAimState.inVehicle = false
         LiveHookRefs.vehActive = false
+        LiveHookRefs.inVehicle = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.targetPart = nil
         return
     end
 
-    local myVeh = getLocalVehicleAndSeat()
+    local myVeh, mySeat = getLocalVehicleAndSeat()
     local usingLauncher, isGuided = false, false
     if not myVeh then
         usingLauncher, isGuided = classifyLocalLauncher()
     end
     LiveHookRefs.isGuided = isGuided
+    LiveHookRefs.inVehicle = (myVeh ~= nil)
 
     if not (myVeh or usingLauncher) then
         VehicleAimState.active = false
+        VehicleAimState.inVehicle = false
         LiveHookRefs.vehActive = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.targetPart = nil
         return
     end
 
@@ -4258,20 +4504,31 @@ local function updateVehicleAimState()
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.targetPart = nil
         return
     end
+
     local cPart, _, _, cPlr, cMode = getter(originPos, false)
-    if not (cPart and cPart.Parent) or cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED" then
+    local blockedByCover = (cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED")
+        and Env.sneeky_wallcheck and not Env.sneeky_wallbang
+    if not (cPart and cPart.Parent) or blockedByCover then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.targetPart = nil
         return
     end
+
     local entry = cPlr and PlayerCache[cPlr] or nil
+    local myVel = Vector3.zero
+    if mySeat and mySeat:IsA("BasePart") then
+        myVel = mySeat.AssemblyLinearVelocity
+    end
+
     local dist = (cPart.Position - originPos).Magnitude
     local leadT = M.clamp(dist / 1200, 0.016, 0.45)
-    local predPos = getPredictedPartPos(cPart, entry, leadT)
-    local effRocketSpeed = 450
+    local predPos = getPredictedPartPos(cPart, entry, leadT) - (myVel * M.clamp(leadT * 0.25, 0, 0.08))
+    local effRocketSpeed = (Config.GunBulletSpeedEnabled and GunMods.getEffSpeed()) or 450
     local grav = Config.GunNoDrop and Vector3.zero or Vector3.new(0, -workspace.Gravity * 0.15, 0)
     local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
 
@@ -4290,8 +4547,8 @@ local function updateVehicleAimState()
     LiveHookRefs.rocketAimPt = aimWorldPt
     LiveHookRefs.vehActive = vehOrUnguided
     LiveHookRefs.aimPos = VehicleAimState.aimPos
+    LiveHookRefs.targetPart = cPart
 end
-
 local function disconnectPostConns(item)
     if item.postHbConn then
         pcall(function() item.postHbConn:Disconnect() end)
@@ -4463,16 +4720,28 @@ local function isLocalShotOrigin(origin)
     local myVeh = getLocalVehicleAndSeat()
 
     local nearLocal = false
-    if myRoot and myRoot.Parent and (origin - myRoot.Position).Magnitude <= 30 then
+    if myRoot and myRoot.Parent and (origin - myRoot.Position).Magnitude <= 35 then
         nearLocal = true
-    elseif myHead and myHead.Parent and (origin - myHead.Position).Magnitude <= 30 then
+    elseif myHead and myHead.Parent and (origin - myHead.Position).Magnitude <= 35 then
         nearLocal = true
-    elseif camPos and (origin - camPos).Magnitude <= 35 then
+    elseif camPos and (origin - camPos).Magnitude <= 45 then
         nearLocal = true
     elseif myVeh and myVeh.Parent then
-        local okP, vCF = pcall(myVeh.GetPivot, myVeh)
-        if okP and vCF and (origin - vCF.Position).Magnitude <= 165 then
-            nearLocal = true
+        local okBB, bbCF, bbSz = pcall(myVeh.GetBoundingBox, myVeh)
+        if okBB and bbCF and bbSz then
+            local rel = bbCF:PointToObjectSpace(origin)
+            local pad = 120
+            if M.abs(rel.X) <= (bbSz.X * 0.5 + pad)
+                and M.abs(rel.Y) <= (bbSz.Y * 0.5 + pad)
+                and M.abs(rel.Z) <= (bbSz.Z * 0.5 + pad) then
+                nearLocal = true
+            end
+        end
+        if not nearLocal then
+            local okP, vCF = pcall(myVeh.GetPivot, myVeh)
+            if okP and vCF and (origin - vCF.Position).Magnitude <= 450 then
+                nearLocal = true
+            end
         end
     end
     if not nearLocal then
@@ -4499,8 +4768,9 @@ end
 
 local function setupWarTycoonVehicleAimHooks()
     Env.__YUI_WT_LIVE_REFS = LiveHookRefs
+    refreshCombatRemotes()
 
-    if Env.__YUI_WT_MM_V3_HOOKED then
+    if Env.__YUI_WT_MM_V4_HOOKED then
         return true
     end
 
@@ -4510,51 +4780,82 @@ local function setupWarTycoonVehicleAimHooks()
             return oldNc(self, ...)
         end
         local refs = Env.__YUI_WT_LIVE_REFS
-        if not refs or not refs.active or not refs.silentAim then
+        if not refs or not refs.active or not refs.silentAim or refs.internalRay then
             return oldNc(self, ...)
         end
         local method = getnamecallmethod()
-        if (method == "InvokeServer" or method == "FireServer") and refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote) and refs.hasRocketTarget then
-            local a1, a2, a3, a4, a5, a6 = ...
-            local nArgs = select("#", ...)
-            if typeof(a1) == "Vector3" and a1.Magnitude > 0.01 and a1.Magnitude <= 1.5 and nArgs <= 6 then
-                if (not refs.isGuided) or (typeof(a3) ~= "Instance") then
-                    local orig = (typeof(a4) == "Vector3" and a4) or refs.rocketOrigin
-                    local d = refs.rocketAimPt - orig
-                    local dm = d.Magnitude
-                    if dm > 0.001 then
-                        a1 = (d / dm) * a1.Magnitude
+
+        -- 1. Vehicle / Launcher projectile & turret remotes (Heli, Plane/Jet, Ship, Submarine, RPG)
+        if (method == "InvokeServer" or method == "FireServer") and refs.hasRocketTarget then
+            local isCombatRemote = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote))
+                or (refs.combatRemotes and refs.combatRemotes[self] == true)
+            if isCombatRemote then
+                local args = {...}
+                local nArgs = select("#", ...)
+                if nArgs >= 1 and nArgs <= 12 then
+                    local modified = false
+                    local orig = refs.rocketOrigin
+                    for i = 2, nArgs do
+                        local vi = args[i]
+                        if typeof(vi) == "Vector3" and (vi - refs.camPos).Magnitude <= 450 and vi.Magnitude > 5 then
+                            orig = vi
+                            break
+                        end
                     end
-                    if setnamecallmethod then
-                        setnamecallmethod(method)
+
+                    local hasGuidedTarget = refs.isGuided and typeof(args[3]) == "Instance"
+                    if not hasGuidedTarget then
+                        local delta = refs.rocketAimPt - orig
+                        local dm = delta.Magnitude
+                        if dm > 0.001 then
+                            local unitAim = delta / dm
+                            for i = 1, M.min(nArgs, 4) do
+                                local v = args[i]
+                                local tv = typeof(v)
+                                if tv == "Vector3" then
+                                    local vm = v.Magnitude
+                                    if vm > 0.01 and vm <= 5.0 then
+                                        args[i] = unitAim * vm
+                                        modified = true
+                                        break
+                                    elseif i == 1 and vm > 5.0 and (v - orig).Magnitude > 25 then
+                                        args[i] = refs.rocketAimPt
+                                        modified = true
+                                        break
+                                    end
+                                elseif tv == "CFrame" and i <= 2 then
+                                    args[i] = CFrame.lookAt(v.Position, refs.rocketAimPt)
+                                    modified = true
+                                    break
+                                end
+                            end
+                        end
                     end
-                    if nArgs <= 1 then
-                        return oldNc(self, a1)
-                    elseif nArgs == 2 then
-                        return oldNc(self, a1, a2)
-                    elseif nArgs == 3 then
-                        return oldNc(self, a1, a2, a3)
-                    elseif nArgs == 4 then
-                        return oldNc(self, a1, a2, a3, a4)
-                    elseif nArgs == 5 then
-                        return oldNc(self, a1, a2, a3, a4, a5)
-                    elseif nArgs == 6 then
-                        return oldNc(self, a1, a2, a3, a4, a5, a6)
+
+                    if modified then
+                        if setnamecallmethod then
+                            setnamecallmethod(method)
+                        end
+                        return oldNc(self, table.unpack(args, 1, nArgs))
                     end
                 end
             end
-            if setnamecallmethod then
-                setnamecallmethod(method)
-            end
-            return oldNc(self, ...)
-        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.vehActive and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
+
+        -- 2. Camera ViewportPointToRay / ScreenPointToRay (relaxed for moving aircraft HUD sights)
+        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.vehActive
+            and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
             local x, y = ...
             if type(x) == "number" and type(y) == "number" then
-                local dx1, dy1 = x - refs.scX, y - refs.scY
-                local dx2, dy2 = x - refs.vpX, y - refs.vpY
-                local dx3, dy3 = x - refs.mrX, y - refs.mrY
-                local dx4, dy4 = x - refs.miX, y - refs.miY
-                if (dx1 * dx1 + dy1 * dy1) <= 7225 or (dx2 * dx2 + dy2 * dy2) <= 7225 or (dx3 * dx3 + dy3 * dy3) <= 7225 or (dx4 * dx4 + dy4 * dy4) <= 7225 then
+                local allow = refs.inVehicle
+                if not allow then
+                    local dx1, dy1 = x - refs.scX, y - refs.scY
+                    local dx2, dy2 = x - refs.vpX, y - refs.vpY
+                    local dx3, dy3 = x - refs.mrX, y - refs.mrY
+                    local dx4, dy4 = x - refs.miX, y - refs.miY
+                    allow = (dx1 * dx1 + dy1 * dy1) <= 10000 or (dx2 * dx2 + dy2 * dy2) <= 10000
+                        or (dx3 * dx3 + dy3 * dy3) <= 10000 or (dx4 * dx4 + dy4 * dy4) <= 10000
+                end
+                if allow then
                     local delta = refs.aimPos - refs.camPos
                     local mag = delta.Magnitude
                     if mag > 0.001 then
@@ -4562,17 +4863,51 @@ local function setupWarTycoonVehicleAimHooks()
                     end
                 end
             end
+
+        -- 3. Vehicle turret / aircraft weapon aim Raycasts (excludes downward wheel/altitude/buoyancy rays)
+        elseif method == "Raycast" and rawequal(self, workspace) and refs.vehActive
+            and not refs.overHub and not refs.textBoxFocused then
+            local orig, dir, params = ...
+            if typeof(orig) == "Vector3" and typeof(dir) == "Vector3" then
+                local dirLen = dir.Magnitude
+                if dirLen >= 120 then
+                    local dirUnit = dir / dirLen
+                    local nearCam = (orig - refs.camPos).Magnitude <= 18
+                    local nearMuzzle = (orig - refs.rocketOrigin).Magnitude <= 18
+                    local alongLook = dirUnit:Dot(refs.camLook) >= 0.72
+                    local notDownwardPhysics = (dirUnit.Y > -0.78) or (refs.camLook.Y < -0.55)
+                    if (nearCam or nearMuzzle) and alongLook and notDownwardPhysics then
+                        local toTarget = refs.aimPos - orig
+                        local tLen = toTarget.Magnitude
+                        if tLen > 0.001 then
+                            local newDir = (toTarget / tLen) * M.max(dirLen, tLen + 25)
+                            if setnamecallmethod then
+                                setnamecallmethod(method)
+                            end
+                            return oldNc(self, orig, newDir, params)
+                        end
+                    end
+                end
+            end
         end
+
         return oldNc(self, ...)
     end)
 
     local oldIdx
     oldIdx = safeHookMetamethod(game, "__index", function(self, k)
-        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay") then
+        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Target") then
             return oldIdx(self, k)
         end
         local refs = Env.__YUI_WT_LIVE_REFS
-        if refs and refs.active and refs.silentAim and refs.vehActive and not refs.overHub and not refs.textBoxFocused and refs.localMouse and rawequal(self, refs.localMouse) then
+        if refs and refs.active and refs.silentAim and refs.vehActive and not refs.overHub
+            and not refs.textBoxFocused and refs.localMouse and rawequal(self, refs.localMouse) then
+            if k == "Target" then
+                if refs.targetPart and refs.targetPart.Parent then
+                    return refs.targetPart
+                end
+                return oldIdx(self, k)
+            end
             local delta = refs.aimPos - refs.camPos
             local mag = delta.Magnitude
             if mag > 0.001 then
@@ -4588,7 +4923,7 @@ local function setupWarTycoonVehicleAimHooks()
     end)
 
     if oldNc or oldIdx then
-        Env.__YUI_WT_MM_V3_HOOKED = true
+        Env.__YUI_WT_MM_V4_HOOKED = true
     end
     return (oldNc ~= nil or oldIdx ~= nil)
 end
@@ -4604,7 +4939,7 @@ local function setupWarTycoonBulletHook()
         local effSpeed = GunMods.getEffSpeed and GunMods.getEffSpeed() or nil
         local effRange = GunMods.getEffRange and GunMods.getEffRange() or nil
         local noDrop = Config.Active and Config.GunNoDrop
-        local estDt = M.clamp(lastCombatDt, 0.004, 0.06)
+        local estDt = M.clamp(lastCombatDt, 0.012, 0.06)
         local maxRayVel = 13500 / M.max(estDt, 0.016)
         local safeEffSpeed = effSpeed and M.clamp(effSpeed, 1, maxRayVel) or nil
 
@@ -4839,13 +5174,12 @@ local function setupWarTycoonBulletHook()
 
     if primaryOk or Env.__YUI_WT_HOOKED then
         Env.__YUI_WT_HOOKED = true
-        Runtime.HookStatus = "ActiveCast + Turrets + Rockets Hooked (Window-Safe + Inf Range)"
+        Runtime.HookStatus = "ActiveCast + Heli/Jet/Ship/Sub Aim + Rockets Hooked"
         return true
     end
     Runtime.HookStatus = "Vehicle Turret/Rocket Hook Active (No FastCast ActiveCast found)"
     return false, Runtime.HookStatus
 end
-
 ----------------------------------------------------------------
 -- Video-Style Player ESP (Billboard-Only Dirty-Checked Zero-Lag)
 ----------------------------------------------------------------
@@ -5043,6 +5377,235 @@ function ESPModule.refresh()
         refreshPlayerCacheEntry(plr)
     end
     ESPModule.start()
+end
+
+----------------------------------------------------------------
+-- Kill-Cam Style Full-Vehicle ESP (Native AlwaysOnTop Highlight, No Labels)
+----------------------------------------------------------------
+local VehicleESPModule = {}
+do
+    local MAX_HIGHLIGHTS = 30 -- Stay under Roblox's 31-Highlight renderer cap
+    local KILLCAM_FILL    = Color3.fromRGB(255, 42, 42)
+    local KILLCAM_OUTLINE = Color3.fromRGB(255, 220, 220)
+
+    local CATEGORY_COLORS = {
+        Submarine  = {fill = Color3.fromRGB(70, 145, 255),  outline = Color3.fromRGB(165, 220, 255)},
+        Ship       = {fill = Color3.fromRGB(45, 210, 235),  outline = Color3.fromRGB(180, 250, 255)},
+        Plane      = {fill = Color3.fromRGB(255, 165, 45),  outline = Color3.fromRGB(255, 230, 160)},
+        Helicopter = {fill = Color3.fromRGB(255, 85, 195),  outline = Color3.fromRGB(255, 195, 235)},
+        Tank       = {fill = Color3.fromRGB(255, 55, 55),   outline = Color3.fromRGB(255, 185, 185)},
+        Vehicle    = {fill = Color3.fromRGB(120, 240, 120), outline = Color3.fromRGB(210, 255, 210)},
+        Other      = {fill = Color3.fromRGB(255, 215, 75),  outline = Color3.fromRGB(255, 245, 195)},
+    }
+
+    local function classifyVehicleFolder(folderName)
+        local nl = tostring(folderName or ""):lower()
+        if nl:find("sub", 1, true) then return "Submarine" end
+        if nl:find("boat", 1, true) or nl:find("ship", 1, true) or nl:find("naval", 1, true) then return "Ship" end
+        if nl:find("plane", 1, true) or nl:find("jet", 1, true) or nl:find("aircraft", 1, true) then return "Plane" end
+        if nl:find("heli", 1, true) or nl:find("gunship", 1, true) or nl:find("drone", 1, true) then return "Helicopter" end
+        if nl:find("tank", 1, true) then return "Tank" end
+        if nl:find("veh", 1, true) or nl:find("hover", 1, true) then return "Vehicle" end
+        return "Other"
+    end
+
+    local function isVehicleAlive(model)
+        if not (model and model.Parent and model:IsA("Model")) then return false end
+        local hpAttr = model:GetAttribute("Health")
+        if type(hpAttr) == "number" and hpAttr <= 0 then return false end
+        local hpVal = model:FindFirstChild("Health")
+        if hpVal and (hpVal:IsA("NumberValue") or hpVal:IsA("IntValue")) and hpVal.Value <= 0 then
+            return false
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then return false end
+        return true
+    end
+
+    local function ensureFolder()
+        local ves = Runtime.VehicleESP
+        local cam = workspace.CurrentCamera
+        local targetParent = cam or workspace
+        if ves.Folder and ves.Folder.Parent then
+            if ves.Folder.Parent ~= targetParent then
+                pcall(function() ves.Folder.Parent = targetParent end)
+            end
+            return ves.Folder
+        end
+        local f = Instance.new("Folder")
+        f.Name = Core.randomGuidName()
+        f.Parent = targetParent
+        ves.Folder = f
+        return f
+    end
+
+    local function getPoolHighlight(index)
+        local ves = Runtime.VehicleESP
+        local hl = ves.Pool[index]
+        local folder = ensureFolder()
+        if hl and hl.Parent then
+            if hl.Parent ~= folder then
+                pcall(function() hl.Parent = folder end)
+            end
+            return hl
+        end
+        hl = Instance.new("Highlight")
+        hl.Name = Core.randomGuidName()
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.FillTransparency = 0.52
+        hl.OutlineTransparency = 0.0
+        hl.FillColor = KILLCAM_FILL
+        hl.OutlineColor = KILLCAM_OUTLINE
+        hl.Enabled = false
+        hl.Adornee = nil
+        hl.Parent = folder
+        ves.Pool[index] = hl
+        return hl
+    end
+
+    local function registerVehicleModel(model, cat)
+        if not (model and model:IsA("Model")) then return end
+        Runtime.VehicleESP.Tracked[model] = cat
+    end
+
+    local function bindContainer(container)
+        if not (container and container.Parent) then return end
+        local ves = Runtime.VehicleESP
+        local cat = classifyVehicleFolder(container.Name)
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Model") then
+                registerVehicleModel(child, cat)
+            end
+        end
+        ves.Conns[#ves.Conns + 1] = container.ChildAdded:Connect(function(child)
+            if child and child:IsA("Model") then
+                registerVehicleModel(child, cat)
+            end
+        end)
+        ves.Conns[#ves.Conns + 1] = container.ChildRemoved:Connect(function(child)
+            if child then
+                ves.Tracked[child] = nil
+            end
+        end)
+    end
+
+    local function scanVehicleContainers()
+        local bound = {}
+        local function tryBind(inst)
+            if inst and not bound[inst] and isVehicleWorkspaceContainer(inst) then
+                bound[inst] = true
+                bindContainer(inst)
+            end
+        end
+        local gs = workspace:FindFirstChild("Game Systems")
+        if gs then
+            for _, ch in ipairs(gs:GetChildren()) do
+                tryBind(ch)
+            end
+            Runtime.VehicleESP.Conns[#Runtime.VehicleESP.Conns + 1] = gs.ChildAdded:Connect(tryBind)
+        end
+        for _, ch in ipairs(workspace:GetChildren()) do
+            tryBind(ch)
+        end
+        Runtime.VehicleESP.Conns[#Runtime.VehicleESP.Conns + 1] = workspace.ChildAdded:Connect(tryBind)
+    end
+
+    function VehicleESPModule.start()
+        VehicleESPModule.stop()
+        ensureFolder()
+        scanVehicleContainers()
+
+        Runtime.VehicleESP.CamConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+            ensureFolder()
+        end)
+
+        local acc = 1.0
+        Runtime.VehicleESP.StepConn = RunService.Heartbeat:Connect(function(dt)
+            local ves = Runtime.VehicleESP
+            if not Config.Active or not Env.sneeky_vehicle_esp then
+                for i = 1, #ves.Pool do
+                    local hl = ves.Pool[i]
+                    if hl and hl.Enabled then
+                        hl.Enabled = false
+                        hl.Adornee = nil
+                    end
+                end
+                return
+            end
+
+            acc += (dt or 0.016)
+            local interval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.16 or 0.10
+            if acc < interval then return end
+            acc = 0
+
+            local cam = workspace.CurrentCamera
+            local originPos = (cam and cam.CFrame.Position) or Vector3.zero
+            local myVeh = Config.VehicleESPSkipOwn and getLocalVehicleAndSeat() or nil
+            local candidates = {}
+
+            for model, cat in pairs(ves.Tracked) do
+                if not (model and model.Parent) then
+                    ves.Tracked[model] = nil
+                elseif model ~= myVeh and isVehicleAlive(model) then
+                    local okP, cf = pcall(model.GetPivot, model)
+                    if okP and cf then
+                        local d = (cf.Position - originPos).Magnitude
+                        candidates[#candidates + 1] = {model = model, cat = cat, dist = d}
+                    end
+                end
+            end
+
+            if #candidates > MAX_HIGHLIGHTS then
+                table.sort(candidates, function(a, b) return a.dist < b.dist end)
+            end
+
+            local useCatColors = (Env.sneeky_vehicle_esp_cat_colors == true)
+            local used = M.min(#candidates, MAX_HIGHLIGHTS)
+            for i = 1, used do
+                local item = candidates[i]
+                local hl = getPoolHighlight(i)
+                local col = useCatColors and (CATEGORY_COLORS[item.cat] or CATEGORY_COLORS.Other) or nil
+                local fillC = col and col.fill or KILLCAM_FILL
+                local outC = col and col.outline or KILLCAM_OUTLINE
+                if hl.Adornee ~= item.model then hl.Adornee = item.model end
+                if hl.FillColor ~= fillC then hl.FillColor = fillC end
+                if hl.OutlineColor ~= outC then hl.OutlineColor = outC end
+                if not hl.Enabled then hl.Enabled = true end
+            end
+
+            for i = used + 1, #ves.Pool do
+                local hl = ves.Pool[i]
+                if hl and hl.Enabled then
+                    hl.Enabled = false
+                    hl.Adornee = nil
+                end
+            end
+        end)
+    end
+
+    function VehicleESPModule.stop()
+        local ves = Runtime.VehicleESP
+        if ves.StepConn then pcall(function() ves.StepConn:Disconnect() end); ves.StepConn = nil end
+        if ves.CamConn then pcall(function() ves.CamConn:Disconnect() end); ves.CamConn = nil end
+        for i = #ves.Conns, 1, -1 do
+            pcall(function() ves.Conns[i]:Disconnect() end)
+            ves.Conns[i] = nil
+        end
+        for i = #ves.Pool, 1, -1 do
+            pcall(function() ves.Pool[i]:Destroy() end)
+            ves.Pool[i] = nil
+        end
+        ves.Tracked = {}
+        if ves.Folder then
+            pcall(function() ves.Folder:Destroy() end)
+            ves.Folder = nil
+        end
+    end
+
+    function VehicleESPModule.refresh()
+        VehicleESPModule.stop()
+        VehicleESPModule.start()
+    end
 end
 
 ----------------------------------------------------------------
@@ -6370,6 +6933,7 @@ local function startCombatAndVisualSystems()
     end
 
     ESPModule.start()
+    VehicleESPModule.start()
     startPerfAndCharLoops()
     task.spawn(setupWarTycoonBulletHook)
 end
@@ -6387,6 +6951,7 @@ local function stopCombatAndVisualSystems()
         Runtime.FovDraw = nil
     end
     ESPModule.stop()
+    VehicleESPModule.stop()
 end
 
 local function resetAllFeaturesToNormal()
@@ -6919,12 +7484,12 @@ local function buildPlainHubUI(onRefresh, onKill)
         205
     )
 
-    -- Esp Tab (Dedicated ESP Controls)
+    -- Esp Tab (Player ESP + Kill-Cam Full-Vehicle Highlight ESP)
     addStatusCard(
         Pages["Esp"],
         1,
-        "👁️ Player ESP Overlay",
-        "Format: Name: <Player> | Health: <HP> | Studs: <Dist>",
+        "👁️ Player & Vehicle ESP Suite",
+        "Players (Name/HP/Studs) • Full-Body Kill-Cam Highlight for All Vehicles",
         Theme.CyberCyan
     )
 
@@ -6940,14 +7505,50 @@ local function buildPlainHubUI(onRefresh, onKill)
         40
     )
 
+    addToggleCard(
+        Pages["Esp"],
+        3,
+        "🚁 Vehicle ESP (Sub/Plane/Jet/Ship/Tank/Heli/Car)",
+        "Full-vehicle AlwaysOnTop Highlight (game kill-cam style, no name labels)",
+        "sneeky_vehicle_esp",
+        function() return Env.sneeky_vehicle_esp end,
+        function(v) Env.sneeky_vehicle_esp = v end,
+        "Esp",
+        85
+    )
+
+    addToggleCard(
+        Pages["Esp"],
+        4,
+        "🎨 Vehicle ESP Category Colors",
+        "OFF: Kill-Cam Red (game style) • ON: Color per Sub/Ship/Plane/Heli/Tank",
+        "sneeky_vehicle_esp_cat_colors",
+        function() return Env.sneeky_vehicle_esp_cat_colors end,
+        function(v) Env.sneeky_vehicle_esp_cat_colors = v end,
+        "Esp",
+        130
+    )
+
+    addToggleCard(
+        Pages["Esp"],
+        5,
+        "🛡️ Skip Own Occupied Vehicle",
+        "Hides highlight on the vehicle you are currently driving/piloting",
+        "VehicleESPSkipOwn",
+        function() return Config.VehicleESPSkipOwn end,
+        function(v) Config.VehicleESPSkipOwn = v end,
+        "Esp",
+        175
+    )
+
     local EspRefreshBtn = UILib.new("TextButton", {
         Size = UDim2.new(1, -6, 0, 30),
         BackgroundColor3 = Color3.fromRGB(36, 24, 54),
-        Text = "🔄 Refresh Entire ESP (Fix & Rebuild All Players)",
+        Text = "🔄 Refresh Entire ESP (Rebuild Players & All Vehicles)",
         TextColor3 = Theme.CyberCyan,
         Font = Enum.Font.GothamBold,
         TextSize = 10,
-        LayoutOrder = 3,
+        LayoutOrder = 6,
         ZIndex = 4,
     }, Pages["Esp"])
     UILib.corner(EspRefreshBtn, UDim.new(0, 7))
@@ -6957,29 +7558,30 @@ local function buildPlainHubUI(onRefresh, onKill)
     EspRefreshBtn.MouseButton1Click:Connect(function()
         Core.playMeowSFX()
         ESPModule.refresh()
-        EspRefreshBtn.Text = "✅ ESP Refreshed & Rebuilt!"
+        VehicleESPModule.refresh()
+        EspRefreshBtn.Text = "✅ Player & Vehicle ESP Rebuilt!"
         task.delay(0.9, function()
             if EspRefreshBtn and EspRefreshBtn.Parent then
-                EspRefreshBtn.Text = "🔄 Refresh Entire ESP (Fix & Rebuild All Players)"
+                EspRefreshBtn.Text = "🔄 Refresh Entire ESP (Rebuild Players & All Vehicles)"
             end
         end)
     end)
 
-    -- Gun Mods Tab (Fire Rate, Bullet Speed, Range, No Recoil, No Spread, No Bullet Drop, Inf Ammo 99999)
+    -- Gun Mods Tab (Fire Rate, Safe Damage Clamp, Bullet Speed, Range, No Recoil/Spread/Drop, Inf Ammo)
     do
         local G = Pages["Gun Mods"]
         addStatusCard(
             G,
             1,
-            "🔫 Gun, Missile & Cannon Mods",
-            "Fire Rate · Bullet Speed · Range · No Recoil/Spread/Drop · 99999 Ammo",
+            "🔫 Gun, Heli, Jet, Ship & Sub Mods",
+            "Fire Rate · Safe Damage · Speed · Range · No Recoil/Spread/Drop · Inf Ammo",
             Theme.CyberCyan
         )
 
         addToggleCard(
             G, 2,
-            "🔥 Fire Rate Override (Guns / Missiles / Cannons)",
-            "Boosts RPM & lowers cooldowns on guns, turrets & rockets",
+            "🔥 Fire Rate Override (Guns / Heli / Jet / Ship / Sub)",
+            "Boosts RPM & lowers cooldowns/overheat on guns & vehicle weapons",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -6988,8 +7590,25 @@ local function buildPlainHubUI(onRefresh, onKill)
             end,
             "Gun Mods", 25
         )
-        addInputCard(
+        addToggleCard(
             G, 3,
+            "🛡️ Safe Damage Clamp (Anti-Ghost Bullets)",
+            "ON: Keeps gun RPM inside server damage limit (vehicles boosted) • OFF: Uncapped",
+            "GunFireRateSafeDmg",
+            function() return Config.GunFireRateSafeDmg end,
+            function(v)
+                Config.GunFireRateSafeDmg = v
+                if Config.GunFireRateEnabled then
+                    task.spawn(function()
+                        GunMods.restoreCategory("firerate")
+                        GunMods.applyAll()
+                    end)
+                end
+            end,
+            "Gun Mods", 45
+        )
+        addInputCard(
+            G, 4,
             "⚡ Fire Rate Value (0 - inf)",
             "Type RPM/rate (e.g. 1200 or inf)",
             "GunFireRateValue",
@@ -7008,9 +7627,9 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 4,
+            G, 5,
             "🚀 Bullet Speed Override (Guns / Missiles / Cannons)",
-            "Accelerates bullets, shells, rockets & missiles",
+            "Accelerates bullets, shells, rockets, torpedoes & missiles",
             "GunBulletSpeedEnabled",
             function() return Config.GunBulletSpeedEnabled end,
             function(v)
@@ -7020,7 +7639,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "Gun Mods", 105
         )
         addInputCard(
-            G, 5,
+            G, 6,
             "💨 Bullet Speed Value (0 - inf)",
             "Type projectile speed (e.g. 5000 or inf)",
             "GunBulletSpeedValue",
@@ -7039,7 +7658,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 6,
+            G, 7,
             "📡 Range Override (Bullets / Missiles / Cannons)",
             "Extends max distance & projectile travel range",
             "GunRangeEnabled",
@@ -7051,7 +7670,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "Gun Mods", 185
         )
         addInputCard(
-            G, 7,
+            G, 8,
             "📏 Weapon Range (0 - inf)",
             "Type max range (e.g. 10000 or inf)",
             "GunRangeValue",
@@ -7070,7 +7689,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 8,
+            G, 9,
             "🎯 No Recoil (Zero Kick & Cam Shake)",
             "Removes camera kick, gun recoil & screen shake",
             "GunNoRecoil",
@@ -7083,7 +7702,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 9,
+            G, 10,
             "💠 No Spread (Laser Accuracy)",
             "Eliminates hipfire/ADS bullet spread & bloom",
             "GunNoSpread",
@@ -7096,7 +7715,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 10,
+            G, 11,
             "🪶 No Bullet Drop (Flat Trajectory)",
             "Zeroes bullet/shell/rocket gravity drop",
             "GunNoDrop",
@@ -7109,9 +7728,9 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 11,
-            "♾️ Inf Ammo (99999 Mag & Storage · Client-Side)",
-            "Sets magazine & reserve to 99999 if client-writable; restores default when OFF",
+            G, 12,
+            "♾️ Inf Ammo (Guns / Heli / Jet / Ship / Sub)",
+            "Refills 99999 ammo + clears overheat on guns, helis, planes, ships & subs",
             "GunInfAmmo",
             function() return Config.GunInfAmmo end,
             function(v)
