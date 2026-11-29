@@ -343,6 +343,7 @@ local DefaultConfig = {
     HideNameAlias    = "ANONYMOUS",
 
     GunFireRateEnabled    = false,
+    GunTankCannonFireRate = false,
     GunFireRateValue      = 1200,
     GunBulletSpeedEnabled = false,
     GunBulletSpeedValue   = 5000,
@@ -2880,10 +2881,11 @@ do
     local AmmoAttrVault  = vaults.AmmoAttrVault
 
     local WeaponTablesSet = setmetatable({}, {__mode = "k"})
-    local WeaponTablesList = {}
+    local WeaponTablesList = {} -- entries: {tbl = t, isTankCannon = bool}
     local ScannedModules = setmetatable({}, {__mode = "k"})
     local rsScanDone = false
     local watcherConns = {}
+    local gunModOpGen = 0
 
     local AMMO_KEY_SET = {
         ammo = true, currentammo = true, mag = true, magazine = true, clip = true,
@@ -2911,10 +2913,6 @@ do
         firecooldown = true, shootcooldown = true, cooldown = true, firedelay = true,
         shotdelay = true, shootdelay = true, rocketcooldown = true, missilecooldown = true,
         cannoncooldown = true, turretcooldown = true, burstcooldown = true,
-    }
-
-    local HEAT_KEY_SET = {
-        heatpershot = true, overheatincrement = true, heatrate = true, heatgain = true,
     }
 
     local RECOIL_KEY_SET = {
@@ -3157,8 +3155,6 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif HEAT_KEY_SET[kl] then
-            return "firerate", "zero"
         elseif RECOIL_KEY_SET[kl] then
             return "recoil", (kl == "canrecoil" or kl == "recoilenabled") and "bool" or "zero"
         elseif SPREAD_KEY_SET[kl] then
@@ -3167,15 +3163,51 @@ do
         return nil, nil
     end
 
-    local function computeModdedValue(cat, mode, origVal)
+    local function isTankExplosiveCannon(tbl, inst)
+        local inTankWs = false
+        if typeof(inst) == "Instance" then
+            local cur = inst
+            while cur and cur ~= game do
+                local nl = cur.Name:lower()
+                if nl == "tank workspace" then
+                    inTankWs = true
+                    break
+                end
+                cur = cur.Parent
+            end
+        end
+        if type(tbl) == "table" then
+            -- Dual-barrel alternating cannons (BMPT Terminator 2x 30mm Autocannon, etc.)
+            if rawget(tbl, "Sequential") == true then
+                return true
+            end
+            -- Heavy explosive tank cannons (BulletSize + BaseShield/Tank/Structure damage)
+            local hasExplosiveSize = (rawget(tbl, "BulletSize") ~= nil)
+                or (rawget(tbl, "ExplosionRadius") ~= nil)
+                or (rawget(tbl, "ExpRadius") ~= nil)
+                or (rawget(tbl, "SplashDamage") ~= nil)
+            local ds = rawget(tbl, "DamageSettings")
+            local hasHeavyDmg = type(ds) == "table" and (
+                rawget(ds, "BaseShield") ~= nil
+                or rawget(ds, "Structure") ~= nil
+                or (tonumber(rawget(ds, "Tank")) or 0) >= 20
+            )
+            if inTankWs and (hasExplosiveSize or hasHeavyDmg) then
+                return true
+            end
+            if hasExplosiveSize and hasHeavyDmg and rawget(tbl, "OverheatCount") ~= nil then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function computeModdedValue(cat, mode, origVal, skipFireRate)
         local t = typeof(origVal)
         if cat == "firerate" then
-            if not Config.GunFireRateEnabled then return nil end
+            if skipFireRate or not Config.GunFireRateEnabled then return nil end
             local _, _, desiredDelay = GunMods.getFireRates()
             if t ~= "number" or origVal ~= origVal or origVal <= 0 then return nil end
-            if mode == "zero" then
-                return 0
-            end
             local origDelay, unitKind
             if mode == "delay" then
                 origDelay = origVal
@@ -3246,8 +3278,10 @@ do
         end
     end
 
-    local function patchTable(tbl, strictCtx, depth)
+    local function patchTable(tbl, strictCtx, depth, isTankCannon)
         if depth > 3 or not isPureDataTable(tbl, false) or isChassisTable(tbl) then return end
+        local tankCannonHere = (isTankCannon == true) or isTankExplosiveCannon(tbl, nil)
+        local skipFireRate = tankCannonHere and (not Config.GunTankCannonFireRate)
         for k, v in pairs(tbl) do
             if type(k) == "string" then
                 local kl = k:lower()
@@ -3255,7 +3289,7 @@ do
                 if cat then
                     local bv = TableVault[tbl]
                     local savedOrig = (bv and bv[k] and bv[k].orig ~= nil) and bv[k].orig or v
-                    local newVal = computeModdedValue(cat, mode, savedOrig)
+                    local newVal = computeModdedValue(cat, mode, savedOrig, skipFireRate)
                     if newVal == "__RECURSE__" then
                         patchTableSubZero(v, cat, depth + 1)
                     elseif newVal ~= nil and v ~= newVal then
@@ -3265,7 +3299,7 @@ do
                     end
                 elseif type(v) == "table" and isPureDataTable(v, true) then
                     if kl == "settings" or kl == "stats" or kl == "config" or kl == "configuration" or kl == "variables" or kl == "variaveis" or kl == "bulletsettings" or kl == "rocketsettings" then
-                        patchTable(v, true, depth + 1)
+                        patchTable(v, true, depth + 1, tankCannonHere)
                     end
                 end
             end
@@ -3357,11 +3391,16 @@ do
                 ScannedModules[inst] = true
                 local okR, tbl = pcall(require, inst)
                 if okR and type(tbl) == "table" and isPureDataTable(tbl, true) then
-                    if not WeaponTablesSet[tbl] then
-                        WeaponTablesSet[tbl] = true
-                        WeaponTablesList[#WeaponTablesList + 1] = tbl
+                    local tc = isTankExplosiveCannon(tbl, inst)
+                    local rec = WeaponTablesSet[tbl]
+                    if not rec then
+                        rec = {tbl = tbl, isTankCannon = tc}
+                        WeaponTablesSet[tbl] = rec
+                        WeaponTablesList[#WeaponTablesList + 1] = rec
+                    elseif tc then
+                        rec.isTankCannon = true
                     end
-                    patchTable(tbl, true, 0)
+                    patchTable(tbl, true, 0, rec.isTankCannon)
                 end
             end
         end
@@ -3372,23 +3411,31 @@ do
         end
     end
 
-    local function discoverRsWeaponModulesAsync()
+    local function discoverRsWeaponModulesAsync(myOpGen)
         if rsScanDone then return end
         rsScanDone = true
         task.spawn(function()
             local cfgRoot = ReplicatedStorage:FindFirstChild("Configurations")
             local list = cfgRoot and cfgRoot:GetDescendants() or ReplicatedStorage:GetDescendants()
             for idx, inst in ipairs(list) do
-                if not Config.Active then break end
+                if not Config.Active or (myOpGen and myOpGen ~= gunModOpGen) then
+                    rsScanDone = false
+                    break
+                end
                 if inst:IsA("ModuleScript") and not ScannedModules[inst] and isWeaponConfigModuleName(inst) then
                     ScannedModules[inst] = true
                     local okR, tbl = pcall(require, inst)
                     if okR and type(tbl) == "table" and isPureDataTable(tbl, true) and not isChassisTable(tbl) then
-                        if not WeaponTablesSet[tbl] then
-                            WeaponTablesSet[tbl] = true
-                            WeaponTablesList[#WeaponTablesList + 1] = tbl
+                        local tc = isTankExplosiveCannon(tbl, inst)
+                        local rec = WeaponTablesSet[tbl]
+                        if not rec then
+                            rec = {tbl = tbl, isTankCannon = tc}
+                            WeaponTablesSet[tbl] = rec
+                            WeaponTablesList[#WeaponTablesList + 1] = rec
+                        elseif tc then
+                            rec.isTankCannon = true
                         end
-                        patchTable(tbl, true, 0)
+                        patchTable(tbl, true, 0, rec.isTankCannon)
                     end
                 end
                 if idx % 200 == 0 then
@@ -3451,6 +3498,7 @@ do
     end
 
     function GunMods.restoreCategory(cat)
+        gunModOpGen += 1
         if cat == "ammo" then
             GunMods.restoreAmmo()
             return
@@ -3495,6 +3543,8 @@ do
         if not Config.Active then return end
         local anyTableMod = GunMods.hasAnyTableMod()
         if not anyTableMod and not Config.GunInfAmmo then return end
+        gunModOpGen += 1
+        local myOpGen = gunModOpGen
         local char = Player.Character
         if char then
             for _, ch in ipairs(char:GetChildren()) do
@@ -3516,10 +3566,10 @@ do
             patchInstanceTree(myVeh, true, Config.GunInfAmmo)
         end
         if anyTableMod then
-            for _, tbl in ipairs(WeaponTablesList) do
-                patchTable(tbl, true, 0)
+            for _, rec in ipairs(WeaponTablesList) do
+                patchTable(rec.tbl, true, 0, rec.isTankCannon)
             end
-            discoverRsWeaponModulesAsync()
+            discoverRsWeaponModulesAsync(myOpGen)
         end
         if Config.GunInfAmmo then
             GunMods.stepAmmo()
@@ -3562,7 +3612,7 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON DIAGNOSTIC DUMP v15 (test 2.txt base) ==="}
+        local out = {"=== YUI HUB WAR TYCOON DIAGNOSTIC DUMP v16 (tank-safe + clean revert) ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4399,6 +4449,7 @@ local function updateVehicleAimState()
             local rs = ReplicatedStorage:FindFirstChild("RocketSystem")
             local ev = rs and rs:FindFirstChild("Events")
             LiveHookRefs.fireRocketRemote = ev and ev:FindFirstChild("FireRocket") or nil
+            LiveHookRefs.wirePosRemote = ev and ev:FindFirstChild("WirePos") or nil
         end
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
@@ -4764,29 +4815,63 @@ local function enableLegacyRocketMetamethodHook()
         if not refs or not refs.active or not refs.silentAim or refs.purchaseOpen or not Env.sneeky_legacy_mm then
             return oldNc(self, ...)
         end
-        if (method == "InvokeServer" or method == "FireServer") and refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote) and refs.hasRocketTarget then
-            local a1, a2, a3, a4, a5, a6 = ...
-            local nArgs = select("#", ...)
-            if typeof(a1) == "Vector3" and a1.Magnitude > 0.01 and a1.Magnitude <= 1.5 and nArgs <= 6 then
-                if (not refs.isGuided) or (typeof(a3) ~= "Instance") then
-                    local orig = (typeof(a4) == "Vector3" and a4) or refs.rocketOrigin
-                    local d = refs.rocketAimPt - orig
-                    local dm = d.Magnitude
-                    if dm > 0.001 then
-                        a1 = (d / dm) * a1.Magnitude
-                    end
+        if (method == "InvokeServer" or method == "FireServer") and refs.hasRocketTarget then
+            if refs.wirePosRemote and rawequal(self, refs.wirePosRemote) then
+                local a1, a2, a3 = ...
+                local nArgs = select("#", ...)
+                if typeof(a1) == "Vector3" and a1.Magnitude > 5 then
+                    a1 = refs.rocketAimPt
                     RocketProxyStats.redirects += 1
                     if setnamecallmethod then setnamecallmethod(method) end
                     if nArgs <= 1 then return oldNc(self, a1)
                     elseif nArgs == 2 then return oldNc(self, a1, a2)
+                    else return oldNc(self, a1, a2, a3) end
+                elseif typeof(a2) == "Vector3" and a2.Magnitude > 5 then
+                    a2 = refs.rocketAimPt
+                    RocketProxyStats.redirects += 1
+                    if setnamecallmethod then setnamecallmethod(method) end
+                    if nArgs == 2 then return oldNc(self, a1, a2)
+                    else return oldNc(self, a1, a2, a3) end
+                end
+                if setnamecallmethod then setnamecallmethod(method) end
+                return oldNc(self, ...)
+            elseif refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote) then
+                local a1, a2, a3, a4, a5, a6 = ...
+                local nArgs = select("#", ...)
+                local orig = (typeof(a4) == "Vector3" and a4) or refs.rocketOrigin
+                if typeof(a1) == "Vector3" and a1.Magnitude > 0.01 and a1.Magnitude <= 2.0 and nArgs <= 6 then
+                    if (not refs.isGuided) or (typeof(a3) ~= "Instance") then
+                        local d = refs.rocketAimPt - orig
+                        local dm = d.Magnitude
+                        if dm > 0.001 then
+                            a1 = (d / dm) * a1.Magnitude
+                            RocketProxyStats.redirects += 1
+                        end
+                        if setnamecallmethod then setnamecallmethod(method) end
+                        if nArgs <= 1 then return oldNc(self, a1)
+                        elseif nArgs == 2 then return oldNc(self, a1, a2)
+                        elseif nArgs == 3 then return oldNc(self, a1, a2, a3)
+                        elseif nArgs == 4 then return oldNc(self, a1, a2, a3, a4)
+                        elseif nArgs == 5 then return oldNc(self, a1, a2, a3, a4, a5)
+                        elseif nArgs == 6 then return oldNc(self, a1, a2, a3, a4, a5, a6) end
+                    end
+                elseif typeof(a2) == "Vector3" and a2.Magnitude > 0.01 and a2.Magnitude <= 2.0 and nArgs <= 6 then
+                    local d = refs.rocketAimPt - orig
+                    local dm = d.Magnitude
+                    if dm > 0.001 then
+                        a2 = (d / dm) * a2.Magnitude
+                        RocketProxyStats.redirects += 1
+                    end
+                    if setnamecallmethod then setnamecallmethod(method) end
+                    if nArgs == 2 then return oldNc(self, a1, a2)
                     elseif nArgs == 3 then return oldNc(self, a1, a2, a3)
                     elseif nArgs == 4 then return oldNc(self, a1, a2, a3, a4)
                     elseif nArgs == 5 then return oldNc(self, a1, a2, a3, a4, a5)
                     elseif nArgs == 6 then return oldNc(self, a1, a2, a3, a4, a5, a6) end
                 end
+                if setnamecallmethod then setnamecallmethod(method) end
+                return oldNc(self, ...)
             end
-            if setnamecallmethod then setnamecallmethod(method) end
-            return oldNc(self, ...)
         elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.vehActive and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
             local x, y = ...
             if type(x) == "number" and type(y) == "number" then
@@ -5009,6 +5094,7 @@ local function setupWarTycoonVehicleAimHooks()
     end
 
     local function hookRocketModules()
+        -- Leave RocketFireVisuals & RocketBehavior untouched so missile visuals/physics are never altered.
         local rsRocket = ReplicatedStorage:FindFirstChild("RocketSystem")
         if not rsRocket then return end
         if type(getconnections) == "function" then
@@ -5020,26 +5106,6 @@ local function setupWarTycoonVehicleAimHooks()
                         if conn and type(conn.Function) == "function" then
                             wrapRocketFn(conn.Function, "bindable")
                         end
-                    end
-                end
-            end
-        end
-        for _, d in ipairs(rsRocket:GetDescendants()) do
-            if d:IsA("ModuleScript") then
-                local dn = d.Name:lower()
-                if not (dn:find("settings", 1, true) or dn:find("config", 1, true) or dn:find("sound", 1, true) or dn:find("fx", 1, true)) then
-                    local okR, modVal = pcall(require, d)
-                    if okR and type(modVal) == "table" then
-                        for k, v in pairs(modVal) do
-                            if type(k) == "string" and type(v) == "function" then
-                                local kl = k:lower()
-                                if kl:find("fire", 1, true) or kl:find("launch", 1, true) or kl:find("rocket", 1, true) or kl == "new" then
-                                    wrapRocketFn(v, "module")
-                                end
-                            end
-                        end
-                    elseif okR and type(modVal) == "function" then
-                        wrapRocketFn(modVal, "module")
                     end
                 end
             end
@@ -5214,7 +5280,14 @@ local function setupWarTycoonBulletHook()
                     pcall(function() if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end end)
                 end
             end
-            local okCast, castObj = pcall(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
+            local launchVel = velocity
+            if safeEffSpeed then
+                local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
+                    or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
+                    or Vector3.new(0, 0, -1)
+                launchVel = (type(velocity) == "number") and safeEffSpeed or (dirUnit * safeEffSpeed)
+            end
+            local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
             if type(castDataPacket) == "table" then
                 pcall(function()
                     if effRange and hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
@@ -5229,32 +5302,16 @@ local function setupWarTycoonBulletHook()
                             castObj.RayInfo.MaxDistance = effRange
                         end
                         if noDrop then
-                            if type(castObj.SetAcceleration) == "function" then
-                                castObj:SetAcceleration(Vector3.zero)
-                            end
                             local st = castObj.StateInfo
                             if type(st) == "table" and type(st.Trajectories) == "table" and type(st.Trajectories[1]) == "table" then
                                 st.Trajectories[1].Acceleration = Vector3.zero
-                            end
-                        end
-                        if safeEffSpeed then
-                            local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
-                                or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
-                                or Vector3.new(0, 0, -1)
-                            local targetVel = dirUnit * safeEffSpeed
-                            if type(castObj.SetVelocity) == "function" then
-                                castObj:SetVelocity(targetVel)
-                            end
-                            local st = castObj.StateInfo
-                            if type(st) == "table" and type(st.Trajectories) == "table" and type(st.Trajectories[1]) == "table" then
-                                st.Trajectories[1].InitialVelocity = targetVel
                             end
                         end
                     end)
                 end
                 return castObj
             end
-            return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
+            return oldFn(caster, origin, direction, launchVel, castDataPacket, ...)
         end
 
         inAcHandler = false
@@ -7779,8 +7836,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 2,
-            "🔥 Fire Rate Override (Guns / Missiles / Cannons)",
-            "Boosts RPM & lowers cooldowns on guns, turrets & rockets",
+            "🔥 Fire Rate Override (Guns / Vehicles / MGs)",
+            "Safe RPM boost (keeps Tank Explosive Cannons unbricked & clean-revert)",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -7789,8 +7846,25 @@ local function buildPlainHubUI(onRefresh, onKill)
             end,
             "Gun Mods", 25
         )
-        addInputCard(
+        addToggleCard(
             G, 3,
+            "🛡️ Tank Explosive Cannon FireRate (Keep OFF)",
+            "OFF: BMPT/Tank 30mm stays 100% real dmg · ON: boosts tank cannon (may lock)",
+            "GunTankCannonFireRate",
+            function() return Config.GunTankCannonFireRate end,
+            function(v)
+                Config.GunTankCannonFireRate = v
+                task.spawn(function()
+                    GunMods.restoreCategory("firerate")
+                    if Config.GunFireRateEnabled then
+                        GunMods.applyAll()
+                    end
+                end)
+            end,
+            "Gun Mods", 45
+        )
+        addInputCard(
+            G, 4,
             "⚡ Fire Rate Value (0 - inf)",
             "Type RPM/rate (e.g. 1200 or inf)",
             "GunFireRateValue",
@@ -7809,7 +7883,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 4,
+            G, 5,
             "🚀 Bullet Speed Override (Guns / Missiles / Cannons)",
             "Accelerates bullets, shells, rockets & missiles",
             "GunBulletSpeedEnabled",
@@ -7821,7 +7895,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "Gun Mods", 105
         )
         addInputCard(
-            G, 5,
+            G, 6,
             "💨 Bullet Speed Value (0 - inf)",
             "Type projectile speed (e.g. 5000 or inf)",
             "GunBulletSpeedValue",
@@ -7840,7 +7914,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 6,
+            G, 7,
             "📡 Range Override (Bullets / Missiles / Cannons)",
             "Extends max distance & projectile travel range",
             "GunRangeEnabled",
@@ -7852,7 +7926,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "Gun Mods", 185
         )
         addInputCard(
-            G, 7,
+            G, 8,
             "📏 Weapon Range (0 - inf)",
             "Type max range (e.g. 10000 or inf)",
             "GunRangeValue",
@@ -7871,7 +7945,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 8,
+            G, 9,
             "🎯 No Recoil (Zero Kick & Cam Shake)",
             "Removes camera kick, gun recoil & screen shake",
             "GunNoRecoil",
@@ -7884,7 +7958,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 9,
+            G, 10,
             "💠 No Spread (Laser Accuracy)",
             "Eliminates hipfire/ADS bullet spread & bloom",
             "GunNoSpread",
@@ -7897,7 +7971,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 10,
+            G, 11,
             "🪶 No Bullet Drop (Flat Trajectory)",
             "Zeroes bullet/shell/rocket gravity drop",
             "GunNoDrop",
@@ -7910,7 +7984,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
 
         addToggleCard(
-            G, 11,
+            G, 12,
             "♾️ Inf Ammo (99999 Mag & Storage · Client-Side)",
             "Sets magazine & reserve to 99999 if client-writable; restores default when OFF",
             "GunInfAmmo",
@@ -7929,7 +8003,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             TextColor3 = Theme.CyberCyan,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
-            LayoutOrder = 12,
+            LayoutOrder = 13,
             ZIndex = 4,
         }, G)
         UILib.corner(DumpBtn, UDim.new(0, 7))
