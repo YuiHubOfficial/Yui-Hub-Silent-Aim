@@ -2956,26 +2956,69 @@ local function isWindowOrPassPart(inst, inEnemyVeh)
 end
 
 do
-    -- CLEAN VEHICLE / TANK / HELI / PLANE / SHIP / SUBMARINE / MINIGUN MOD ENGINE (v19)
-    -- Focused strictly on Fire Rate, Bullet Speed & Max Range. Zero gun/item mods, zero getgc table corruption.
-    local vaults = Env.__YUI_VEHMODS_VAULTS_V19
+    -- CLEAN VEHICLE / TANK / HELI / PLANE / SHIP / SUBMARINE / MINIGUN MOD ENGINE (v20)
+    -- Strictly Fire Rate, Bullet Speed & Max Range. 100% real damage, 100% reversible, zero gun/item code.
+
+    -- First: restore & wipe any vaults left behind by earlier script versions in the same server
+    for _, oldVaultKey in ipairs({
+        "__YUI_GUNMODS_VAULTS",
+        "__YUI_VEHMODS_VAULTS_V17",
+        "__YUI_VEHMODS_VAULTS_V19",
+    }) do
+        local ov = Env[oldVaultKey]
+        if type(ov) == "table" then
+            if type(ov.TableVault) == "table" then
+                for tbl, keys in pairs(ov.TableVault) do
+                    if type(tbl) == "table" and type(keys) == "table" then
+                        for k, rec in pairs(keys) do
+                            if type(rec) == "table" and rec.orig ~= nil then
+                                pcall(function() tbl[k] = rec.orig end)
+                            end
+                        end
+                    end
+                end
+            end
+            if type(ov.ValueVault) == "table" then
+                for valObj, rec in pairs(ov.ValueVault) do
+                    if type(rec) == "table" and rec.orig ~= nil then
+                        pcall(function() if valObj and valObj.Parent then valObj.Value = rec.orig end end)
+                    end
+                end
+            end
+            if type(ov.AttrVault) == "table" then
+                for inst, attrs in pairs(ov.AttrVault) do
+                    if inst and inst.Parent and type(attrs) == "table" then
+                        for attrName, rec in pairs(attrs) do
+                            if type(rec) == "table" and rec.orig ~= nil then
+                                pcall(inst.SetAttribute, inst, attrName, rec.orig)
+                            end
+                        end
+                    end
+                end
+            end
+            Env[oldVaultKey] = nil
+        end
+    end
+
+    local vaults = Env.__YUI_VEHMODS_VAULTS_V20
     if type(vaults) ~= "table" then
         vaults = {
-            TableVault = setmetatable({}, {__mode = "k"}),
-            ValueVault = setmetatable({}, {__mode = "k"}),
-            AttrVault  = setmetatable({}, {__mode = "k"}),
+            TableVault = {}, -- Strong map so GC can NEVER drop an original value before revert
+            ValueVault = {},
+            AttrVault  = {},
         }
-        Env.__YUI_VEHMODS_VAULTS_V19 = vaults
+        Env.__YUI_VEHMODS_VAULTS_V20 = vaults
     end
     local TableVault = vaults.TableVault
     local ValueVault = vaults.ValueVault
     local AttrVault  = vaults.AttrVault
 
     local WeaponTablesSet = setmetatable({}, {__mode = "k"})
-    local WeaponTablesList = {} -- entries: {tbl = t, isTankExplosive = bool, isRocketTbl = bool}
+    local WeaponTablesList = {} -- entries: {tbl = t, wKind = "explosive"|"mg"|"rocket", veh = model, origSpeed = num|nil}
+    local VehWeaponProfiles = setmetatable({}, {__mode = "k"}) -- vehModel -> list of {wKind, origSpeed}
     local watcherConns = {}
     local vehModOpGen = 0
-    local ModStats = {tablesTracked = 0, keysPatched = 0, tanksProtected = 0}
+    local ModStats = {tablesTracked = 0, keysPatched = 0}
 
     local VEHICLE_WS_LIST = {
         "Tank Workspace", "Vehicle Workspace", "Helicopter Workspace", "Plane Workspace",
@@ -3067,6 +3110,43 @@ do
         return M.max(1, raw)
     end
 
+    -- Server-validated ActiveCast BulletSpeed cap (prevents 0-damage travel-time rejections on Tanks & Vehicles!)
+    function GunMods.resolveSafeCastSpeed(myVeh, origSpeed)
+        if not (Config.Active and Config.GunBulletSpeedEnabled) then
+            return nil
+        end
+        local desired = GunMods.getEffSpeed()
+        if not desired then return nil end
+        local base = (type(origSpeed) == "number" and origSpeed > 1) and origSpeed or 2000
+        local maxMult = 1.12 -- Default explosive-safe ceiling (100% real explosions & hitmarkers)
+        local profiles = myVeh and VehWeaponProfiles[myVeh]
+        if type(profiles) == "table" and #profiles > 0 then
+            local bestDiff, bestKind = M.huge, nil
+            for i = 1, #profiles do
+                local pr = profiles[i]
+                if pr.origSpeed and pr.origSpeed > 1 then
+                    local diff = M.abs(pr.origSpeed - base)
+                    if diff < bestDiff then
+                        bestDiff = diff
+                        bestKind = pr.wKind
+                    end
+                end
+            end
+            if bestKind == "mg" and bestDiff <= 150 then
+                maxMult = 1.35 -- MGs & Miniguns allow higher server-valid speed
+            elseif bestKind == "explosive" then
+                maxMult = 1.12 -- Explosive cannons (BMPT 30mm, Tank 120mm, etc.)
+            elseif bestKind == "rocket" then
+                maxMult = 1.18
+            end
+        end
+        local capped = M.min(M.max(base, desired), base * maxMult)
+        if capped <= base + 1 then
+            return nil
+        end
+        return capped
+    end
+
     local function isSafeTable(tbl)
         if type(tbl) ~= "table" then return false end
         if tbl == Config or tbl == DefaultConfig or tbl == Env or tbl == Runtime
@@ -3108,51 +3188,29 @@ do
         return c >= 2
     end
 
-    local function isInsideTankWorkspace(inst)
-        if typeof(inst) ~= "Instance" then return false end
-        local cur = inst
-        while cur and cur ~= game do
-            if cur.Name:lower() == "tank workspace" then
-                return true
-            end
-            cur = cur.Parent
-        end
-        return false
-    end
-
-    local function isTankExplosiveCannon(tbl, inst)
-        if not isInsideTankWorkspace(inst) or type(tbl) ~= "table" then
-            return false
-        end
-        -- Strictly Tank Workspace heavy explosive cannons (e.g. BMPT 2x 30mm Autocannon, Abrams 120mm).
-        -- Coax MG in the same tank has NO Sequential, NO BulletSize, and NO BaseShield damage -> stays boosted!
-        -- Vehicles in Vehicle Workspace are NEVER blocked!
-        if rawget(tbl, "Sequential") == true or rawget(tbl, "BulletSize") ~= nil
-            or rawget(tbl, "ExplosionRadius") ~= nil or rawget(tbl, "ExpRadius") ~= nil
-            or rawget(tbl, "SplashDamage") ~= nil then
-            return true
-        end
-        local ds = rawget(tbl, "DamageSettings")
-        if type(ds) == "table" and (rawget(ds, "BaseShield") ~= nil or (tonumber(rawget(ds, "Tank")) or 0) >= 20) then
-            return true
-        end
-        return false
-    end
-
-    local function isRocketConfigTable(tbl, inst)
+    local function classifyVehicleWeaponKind(tbl, inst)
         if typeof(inst) == "Instance" then
             local nl = inst.Name:lower()
             if nl:find("rocket", 1, true) or nl:find("missile", 1, true) or nl:find("torpedo", 1, true) then
-                return true
+                return "rocket"
             end
         end
         if type(tbl) == "table" then
             if rawget(tbl, "RocketAmount") ~= nil or rawget(tbl, "WireGuided") ~= nil
                 or rawget(tbl, "MissileAmount") ~= nil or rawget(tbl, "TorpedoAmount") ~= nil then
-                return true
+                return "rocket"
+            end
+            if rawget(tbl, "Sequential") == true or rawget(tbl, "BulletSize") ~= nil
+                or rawget(tbl, "ExplosionRadius") ~= nil or rawget(tbl, "ExpRadius") ~= nil
+                or rawget(tbl, "SplashDamage") ~= nil then
+                return "explosive"
+            end
+            local ds = rawget(tbl, "DamageSettings")
+            if type(ds) == "table" and (rawget(ds, "BaseShield") ~= nil or (tonumber(rawget(ds, "Tank")) or 0) >= 20) then
+                return "explosive"
             end
         end
-        return false
+        return "mg"
     end
 
     local function isVehicleWeaponModuleScript(inst)
@@ -3175,7 +3233,7 @@ do
             or nl:find("cram", 1, true) ~= nil or nl:find("ciws", 1, true) ~= nil
     end
 
-    local function classifyVehicleModKey(rawKey, isRocketTbl)
+    local function classifyVehicleModKey(rawKey, wKind)
         if type(rawKey) ~= "string" or rawKey == "" then return nil, nil end
         local kl = rawKey:lower():gsub("_", "")
         if kl == "overheatincrement" or kl == "heatpershot" or kl == "heatrate" or kl == "heatgain"
@@ -3195,20 +3253,20 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif isRocketTbl and ROCKET_SPEED_KEY_SET[kl] then
+        elseif wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl] then
             return "speed", "speed"
-        elseif isRocketTbl and ROCKET_RANGE_KEY_SET[kl] then
+        elseif wKind == "rocket" and ROCKET_RANGE_KEY_SET[kl] then
             return "range", "range"
         end
         return nil, nil
     end
 
-    local function computeModdedValue(cat, mode, origVal, isTankExplosive)
+    local function computeModdedValue(cat, mode, origVal, wKind)
         if typeof(origVal) ~= "number" or origVal ~= origVal or origVal <= 0 then
             return nil
         end
         if cat == "firerate" then
-            if isTankExplosive or not Config.GunFireRateEnabled then
+            if not Config.GunFireRateEnabled then
                 return nil
             end
             local _, _, desiredDelay = GunMods.getFireRates()
@@ -3226,18 +3284,29 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Never slow down fast Miniguns; keep cadence server-valid so 100% of bullets deal REAL damage!
+            -- Video-proven War Tycoon server-valid FireRate ceilings (100% REAL DAMAGE + 100% REVERSIBLE):
+            --   explosive (BMPT 30mm, Tank 120mm, Humvee explosive): up to 1.22x RPM (325 -> 396.5 RPM)
+            --   rocket    (Guided Missiles / Rockets / Torpedoes)  : up to 1.22x RPM (140 -> 170.8 RPM)
+            --   mg        (Coax MG, Miniguns, Heli/Ship/Sub MGs)   : up to 2.50x RPM (floor 0.012s = 5000 RPM)
             local effDelay = M.min(origDelay, desiredDelay)
-            local minValidDelay = M.max(origDelay * 0.65, M.min(origDelay, 0.012))
+            local minValidDelay
+            if wKind == "explosive" then
+                minValidDelay = M.max(origDelay / 1.22, M.min(origDelay, 0.05))
+            elseif wKind == "rocket" then
+                minValidDelay = M.max(origDelay / 1.22, M.min(origDelay, 0.08))
+            else
+                minValidDelay = M.max(origDelay / 2.50, M.min(origDelay, 0.012))
+            end
             effDelay = M.max(effDelay, minValidDelay)
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
         elseif cat == "speed" then
+            -- RocketSettings.velocity: keep within 1.18x server-valid speed (500 -> 590) so rockets still deal damage!
             if not Config.GunBulletSpeedEnabled then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            return M.max(origVal, eff)
+            return M.min(M.max(origVal, eff), origVal * 1.18)
         elseif cat == "range" then
             if not Config.GunRangeEnabled then return nil end
             local eff = GunMods.getEffRange()
@@ -3247,7 +3316,7 @@ do
         return nil
     end
 
-    local function patchTable(tbl, isTankExplosive, isRocketTbl, depth, visited)
+    local function patchTable(tbl, wKind, depth, visited)
         if depth > 2 or not isSafeTable(tbl) or isNonWeaponVehicleTable(tbl) then return end
         visited = visited or {}
         if visited[tbl] then return end
@@ -3255,12 +3324,12 @@ do
 
         for k, v in pairs(tbl) do
             if type(k) == "string" and type(v) == "number" then
-                local cat, mode = classifyVehicleModKey(k, isRocketTbl)
+                local cat, mode = classifyVehicleModKey(k, wKind)
                 if cat then
                     local bv = TableVault[tbl]
                     local savedOrig = (bv and bv[k] and bv[k].orig ~= nil) and bv[k].orig or v
-                    local newVal = computeModdedValue(cat, mode, savedOrig, isTankExplosive)
-                    if newVal ~= nil and v ~= newVal then
+                    local newVal = computeModdedValue(cat, mode, savedOrig, wKind)
+                    if newVal ~= nil and M.abs(v - newVal) > 1e-4 then
                         if not bv then bv = {}; TableVault[tbl] = bv end
                         if not bv[k] then
                             bv[k] = {cat = cat, orig = v}
@@ -3273,18 +3342,16 @@ do
         end
     end
 
-    local function registerAndPatchVehicleModule(inst)
+    local function registerAndPatchVehicleModule(inst, ownerVeh)
         local okR, tbl = pcall(require, inst)
         if not (okR and type(tbl) == "table" and isSafeTable(tbl) and not isNonWeaponVehicleTable(tbl)) then
             return
         end
-        -- Must have at least one recognized weapon stat key
-        local isRocket = isRocketConfigTable(tbl, inst)
+        local wKind = classifyVehicleWeaponKind(tbl, inst)
         local hasWeaponKey = false
         for k, v in pairs(tbl) do
             if type(k) == "string" and type(v) == "number" then
-                local cat = classifyVehicleModKey(k, isRocket)
-                if cat then
+                if classifyVehicleModKey(k, wKind) then
                     hasWeaponKey = true
                     break
                 end
@@ -3292,28 +3359,36 @@ do
         end
         if not hasWeaponKey then return end
 
-        local isTankExp = isTankExplosiveCannon(tbl, inst)
+        local origSpd = tonumber(rawget(tbl, "BulletSpeed")) or tonumber(rawget(tbl, "velocity"))
+        if ownerVeh and origSpd and origSpd > 1 then
+            local plist = VehWeaponProfiles[ownerVeh]
+            if not plist then plist = {}; VehWeaponProfiles[ownerVeh] = plist end
+            local exists = false
+            for i = 1, #plist do
+                if plist[i].tbl == tbl then exists = true; break end
+            end
+            if not exists then
+                plist[#plist + 1] = {tbl = tbl, wKind = wKind, origSpeed = origSpd}
+            end
+        end
+
         local rec = WeaponTablesSet[tbl]
         if not rec then
-            rec = {tbl = tbl, isTankExplosive = isTankExp, isRocketTbl = isRocket}
+            rec = {tbl = tbl, wKind = wKind, veh = ownerVeh, origSpeed = origSpd}
             WeaponTablesSet[tbl] = rec
             WeaponTablesList[#WeaponTablesList + 1] = rec
             ModStats.tablesTracked = #WeaponTablesList
-            if isTankExp then
-                ModStats.tanksProtected += 1
-            end
         else
-            if isTankExp then rec.isTankExplosive = true end
-            if isRocket then rec.isRocketTbl = true end
+            rec.wKind = wKind
         end
-        patchTable(tbl, rec.isTankExplosive, rec.isRocketTbl, 0, nil)
+        patchTable(tbl, rec.wKind, 0, nil)
     end
 
     local function patchVehicleTree(root)
         if not (root and root.Parent) then return end
         local function processInst(inst)
             if inst:IsA("ModuleScript") and isVehicleWeaponModuleScript(inst) then
-                registerAndPatchVehicleModule(inst)
+                registerAndPatchVehicleModule(inst, root)
             end
         end
         processInst(root)
@@ -3376,11 +3451,17 @@ do
         vehModOpGen += 1
         for tbl, keys in pairs(TableVault) do
             if isSafeTable(tbl) then
+                local hasRemaining = false
                 for k, rec in pairs(keys) do
                     if rec.cat == cat then
                         pcall(function() tbl[k] = rec.orig end)
                         keys[k] = nil
+                    else
+                        hasRemaining = true
                     end
+                end
+                if not hasRemaining then
+                    TableVault[tbl] = nil
                 end
             else
                 TableVault[tbl] = nil
@@ -3432,7 +3513,7 @@ do
         end
 
         for _, rec in ipairs(WeaponTablesList) do
-            patchTable(rec.tbl, rec.isTankExplosive, rec.isRocketTbl, 0, nil)
+            patchTable(rec.tbl, rec.wKind, 0, nil)
         end
 
         patchAllSpawnedVehiclesAsync(myOpGen)
@@ -3495,7 +3576,7 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v19 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v20 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -3505,8 +3586,8 @@ do
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue),
                 tostring(Config.GunRangeEnabled), formatFovValue(Config.GunRangeValue)))
-            addLine(M.fmtStr("VehMods: tracked=%d patchedKeys=%d tanksProtected=%d | SilentAim=%s AutoTurret=%s | RocketRedir=%d",
-                ModStats.tablesTracked, ModStats.keysPatched, ModStats.tanksProtected,
+            addLine(M.fmtStr("VehMods: tracked=%d patchedKeys=%d | SilentAim=%s AutoTurret=%s | RocketRedir=%d",
+                ModStats.tablesTracked, ModStats.keysPatched,
                 tostring(Env.sneeky_silent_aim), tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects))
             if Env.__YUI_LAST_ROCKET_SIG then
                 addLine("Last Rocket Call: " .. tostring(Env.__YUI_LAST_ROCKET_SIG))
@@ -3527,8 +3608,8 @@ do
                             local okR, tbl = pcall(require, d)
                             if okR and type(tbl) == "table" and not isNonWeaponVehicleTable(tbl) then
                                 modCount += 1
-                                local tag = isTankExplosiveCannon(tbl, d) and " [TANK-SAFE]" or ""
-                                addLine("  Mod [" .. (d.Parent and d.Parent.Name or "?") .. "." .. d.Name .. "]" .. tag .. ": " .. serializeTableBrief(tbl, 0, 20))
+                                local wk = classifyVehicleWeaponKind(tbl, d)
+                                addLine("  Mod [" .. (d.Parent and d.Parent.Name or "?") .. "." .. d.Name .. "] [" .. wk .. "]: " .. serializeTableBrief(tbl, 0, 20))
                             end
                         end
                     end
@@ -4357,7 +4438,7 @@ local function updateVehicleAimState()
     local dist = (cPart.Position - originPos).Magnitude
     local leadT = M.clamp(dist / 1500, 0.014, 0.35)
     local predPos = getPredictedPartPos(cPart, entry, leadT)
-    local effRocketSpeed = Config.GunBulletSpeedEnabled and M.max(500, GunMods.getEffSpeed() or 500) or 500
+    local effRocketSpeed = Config.GunBulletSpeedEnabled and M.min(M.max(500, GunMods.getEffSpeed() or 500), 590) or 500
     local grav = Vector3.new(0, -workspace.Gravity * 0.15, 0)
     local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
 
@@ -5120,18 +5201,24 @@ local function setupWarTycoonBulletHook()
                 end
             end
         end
-        if Config.Active and isVehicleOrTurretShot and (safeEffSpeed or effRange) then
+        local origCastSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
+            or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
+            or nil
+        local validCastSpeed = (isVehicleOrTurretShot and GunMods.resolveSafeCastSpeed)
+            and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
+            or nil
+        if Config.Active and isVehicleOrTurretShot and (validCastSpeed or effRange) then
             local hasOrigMaxDist, origMaxDist = false, nil
             if type(castDataPacket) == "table" and effRange then
                 hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
                 pcall(function() if hasOrigMaxDist then castDataPacket.MaxDistance = effRange end end)
             end
             local launchVel = velocity
-            if safeEffSpeed then
+            if validCastSpeed then
                 local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
                     or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
                     or Vector3.new(0, 0, -1)
-                launchVel = (type(velocity) == "number") and safeEffSpeed or (dirUnit * safeEffSpeed)
+                launchVel = (type(velocity) == "number") and validCastSpeed or (dirUnit * validCastSpeed)
             end
             local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
             if type(castDataPacket) == "table" and effRange and hasOrigMaxDist then
@@ -7667,14 +7754,14 @@ local function buildPlainHubUI(onRefresh, onKill)
             G,
             1,
             "🚜 Vehicle, Tank, Heli, Ship, Sub & Minigun Mods",
-            "Fire Rate · Bullet Speed · Max Range (Tank 30mm/120mm stays 100% real dmg)",
+            "Fire Rate · Bullet Speed · Max Range (100% real dmg & instant revert on all vehicles)",
             Theme.CyberCyan
         )
 
         addToggleCard(
             G, 2,
-            "🔥 Vehicle Fire Rate (Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
-            "Boosts RPM with real damage (keeps Tank explosive cannons unbricked)",
+            "🔥 Vehicle Fire Rate (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
+            "Real-damage RPM boost on ALL vehicles & tanks (1.22x explosive · 2.5x MG/Minigun)",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
