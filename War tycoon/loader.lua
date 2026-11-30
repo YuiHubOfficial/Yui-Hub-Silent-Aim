@@ -3017,8 +3017,28 @@ do
     local VehWeaponProfiles = setmetatable({}, {__mode = "k"}) -- vehModel -> list of {wKind, origSpeed}
     local watcherConns = {}
     local vehModOpGen = 0
-    local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0}
+    local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0, serverSynced = false}
     GunMods.Stats = ModStats
+
+    function GunMods.syncToServer()
+        local rem = ReplicatedStorage:FindFirstChild("YuiVehModSync")
+        if rem and rem:IsA("RemoteEvent") then
+            local frVal = (Config.GunFireRateValue == M.huge) and 7500 or (tonumber(Config.GunFireRateValue) or 2400)
+            local spVal = (Config.GunBulletSpeedValue == M.huge) and 95000 or (tonumber(Config.GunBulletSpeedValue) or 5000)
+            local ok = pcall(function()
+                rem:FireServer({
+                    fireRateEnabled = (Config.Active and Config.GunFireRateEnabled) == true,
+                    fireRateValue = frVal,
+                    bulletSpeedEnabled = (Config.Active and Config.GunBulletSpeedEnabled) == true,
+                    bulletSpeedValue = spVal,
+                })
+            end)
+            ModStats.serverSynced = ok
+            return ok
+        end
+        ModStats.serverSynced = false
+        return false
+    end
 
     local VEHICLE_WS_LIST = {
         "Tank Workspace", "Vehicle Workspace", "Helicopter Workspace", "Plane Workspace",
@@ -3447,6 +3467,7 @@ do
                 AttrVault[inst] = nil
             end
         end
+        pcall(GunMods.syncToServer)
     end
 
     function GunMods.restoreAll()
@@ -3503,6 +3524,7 @@ do
         if not Config.Active or not GunMods.hasAnyMod() then return end
         vehModOpGen += 1
         local myOpGen = vehModOpGen
+        pcall(GunMods.syncToServer)
 
         local myVeh = getLocalVehicleAndSeat()
         if myVeh and myVeh.Parent then
@@ -3581,13 +3603,14 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v25 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v26 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
-            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s) Speed=%s(%s)",
+            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | ServerSync=%s | FireRate=%s(%s) Speed=%s(%s)",
                 Core.ExecutorName, tostring(type(hookfunction) == "function"),
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
+                tostring(ModStats.serverSynced),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue)))
             addLine(M.fmtStr("VehMods: tracked=%d gcTbl=%d patchedKeys=%d | AC=%d silent=%d spd=%d | AutoTurret=%s RocketRedir=%d",
@@ -3922,9 +3945,13 @@ local function isVisible(part, origin)
         return false, nil
     end
 
+    local myVeh = getLocalVehicleAndSeat()
+    local cam = workspace.CurrentCamera
     local gs = workspace:FindFirstChild("Game Systems")
     local lps = workspace:FindFirstChild("LocalPartStorage")
     local filter = {char}
+    if myVeh then filter[#filter + 1] = myVeh end
+    if cam then filter[#filter + 1] = cam end
     if lps then filter[#filter + 1] = lps end
     if gs then
         for _, childName in ipairs({
@@ -3945,8 +3972,7 @@ local function isVisible(part, origin)
     end
     rp.FilterDescendantsInstances = filter
 
-    local dir = part.Position - origin
-    local result = workspace:Raycast(origin, dir, rp)
+    local result = raycastInfinite(origin, part.Position, rp)
     if not result then
         return true, nil
     end
@@ -4358,7 +4384,7 @@ local function updateVehicleAimState()
         LiveHookRefs.hasRocketTarget = false
         return
     end
-    local cPart, _, _, cPlr = getter(originPos)
+    local cPart, _, _, cPlr = getter(camPos)
     if not (cPart and cPart.Parent) then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
@@ -4379,19 +4405,17 @@ local function updateVehicleAimState()
         if boosted then projSpeed = boosted end
     end
     local dist = (targetPos - originPos).Magnitude
-    local tPred = M.clamp(dist / M.max(projSpeed, 400), 0.01, 1.25)
+    local tPred = M.clamp(dist / M.max(projSpeed, 400), 0.005, 1.25)
     for _ = 1, 5 do
         local futurePos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * 0.45)
-        local nextT = M.clamp((futurePos - originPos).Magnitude / M.max(projSpeed, 400), 0.01, 1.25)
+        local nextT = M.clamp((futurePos - originPos).Magnitude / M.max(projSpeed, 400), 0.005, 1.25)
         if M.abs(nextT - tPred) < 0.002 then
             tPred = nextT
             break
         end
         tPred = nextT
     end
-    -- Compensate for shell drop on long-range tank shots
-    local dropComp = Vector3.new(0, 0.5 * (workspace.Gravity * 0.025) * tPred * tPred, 0)
-    local predPos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * 0.45) + dropComp
+    local predPos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * 0.45)
     local effRocketSpeed = Config.GunBulletSpeedEnabled and M.min(M.max(500, GunMods.getEffSpeed() or 500), 575) or 500
     local grav = Vector3.new(0, -workspace.Gravity * 0.15, 0)
     local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
@@ -4765,7 +4789,7 @@ local function enableLegacyRocketMetamethodHook()
                 local dx2, dy2 = x - refs.vpX, y - refs.vpY
                 local dx3, dy3 = x - refs.mrX, y - refs.mrY
                 local dx4, dy4 = x - refs.miX, y - refs.miY
-                if (dx1 * dx1 + dy1 * dy1) <= 7225 or (dx2 * dx2 + dy2 * dy2) <= 7225 or (dx3 * dx3 + dy3 * dy3) <= 7225 or (dx4 * dx4 + dy4 * dy4) <= 7225 then
+                if (dx1 * dx1 + dy1 * dy1) <= 62500 or (dx2 * dx2 + dy2 * dy2) <= 62500 or (dx3 * dx3 + dy3 * dy3) <= 62500 or (dx4 * dx4 + dy4 * dy4) <= 62500 then
                     local delta = refs.aimPos - refs.camPos
                     local mag = delta.Magnitude
                     if mag > 0.001 then
@@ -5026,24 +5050,61 @@ local function setupWarTycoonBulletHook()
         inAcHandler = true
         GunMods.Stats.acCalls += 1
 
-        -- Exact Sneaky Silent Aim redirect (dir = c.Position - origin, velocity = dir.Unit * 9e9)
+        -- Only touch local player's own shots (infantry, tank turrets, vehicles, base turrets)
+        if not isLocalShotOrigin(origin) then
+            inAcHandler = false
+            return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
+        end
+
+        local myVehNow = getLocalVehicleAndSeat()
+        local isVehShot = (myVehNow ~= nil)
+
+        -- Silent Aim (Sneaky exact hit logic + Tank Turret AI lead + zero drop + full distance + Wallbang)
         if Config.Active and Env.sneeky_silent_aim then
+            local camNow = workspace.CurrentCamera
+            local checkOrigin = (isVehShot and camNow and camNow.CFrame.Position) or origin
             local getter = Env.__YUI_SILENT_GET_TARGET
-            local okG, c, _, cChar = pcall(getter, origin)
+            local okG, c, _, cChar = pcall(getter, checkOrigin)
             if okG and c and c.Parent then
                 GunMods.Stats.acSilent += 1
-                local dir = c.Position - origin
-                local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
-                local launchVel = unitDir * 9e9
+                local useWallbang = (Env.sneeky_wallbang == true)
+                local aimPt = c.Position
+                local speedScalar = 9e9
 
-                if Env.sneeky_wallbang then
-                    local targetParams = RaycastParams.new()
+                if isVehShot and not useWallbang then
+                    -- Tank/Vehicle turret: use exact user BulletSpeed (or stock speed) + AI lead so shells pass server validation & hit moving targets
+                    local origSpd = (type(velocity) == "number" and velocity > 1 and velocity)
+                        or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
+                        or 2500
+                    if Config.GunBulletSpeedEnabled then
+                        local desired = GunMods.getEffSpeed()
+                        if desired and desired > 1 then
+                            speedScalar = M.max(origSpd, desired)
+                            GunMods.Stats.acSpeed += 1
+                        else
+                            speedScalar = origSpd
+                        end
+                    else
+                        speedScalar = 9e9
+                    end
+                    if speedScalar < 50000 and VehicleAimState.active and VehicleAimState.targetPart == c then
+                        aimPt = VehicleAimState.aimPos
+                    end
+                end
+
+                local dir = aimPt - origin
+                local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
+                local launchVel = (type(velocity) == "number") and speedScalar or (unitDir * speedScalar)
+
+                local targetParams, pierceFn = nil, nil
+                if useWallbang then
+                    targetParams = RaycastParams.new()
                     targetParams.FilterType = Enum.RaycastFilterType.Include
                     targetParams.FilterDescendantsInstances = cChar and {cChar} or {c}
                     targetParams.IgnoreWater = true
                     targetParams.RespectCanCollide = false
 
-                    local pierceFn = function(_, rayResult)
+                    pierceFn = function(_, rayResult)
                         local hitInst = rayResult and rayResult.Instance
                         if not hitInst then return true end
                         if hitInst == c or (cChar and hitInst:IsDescendantOf(cChar)) then
@@ -5051,57 +5112,58 @@ local function setupWarTycoonBulletHook()
                         end
                         return true
                     end
+                end
 
-                    local hasOrigParams, origParams = false, nil
-                    local hasOrigPierce, origPierce = false, nil
-                    local hasOrigMaxDist, origMaxDist = false, nil
-                    local hasOrigAccel, origAccel = false, nil
-                    if type(castDataPacket) == "table" then
+                local hasOrigParams, origParams = false, nil
+                local hasOrigPierce, origPierce = false, nil
+                local hasOrigMaxDist, origMaxDist = false, nil
+                local hasOrigAccel, origAccel = false, nil
+                if type(castDataPacket) == "table" then
+                    hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
+                    hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
+                    if useWallbang then
                         hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
                         hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
-                        hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
-                        hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
-                        pcall(function()
+                    end
+                    pcall(function()
+                        if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
+                        if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
+                        if useWallbang then
                             if hasOrigParams then castDataPacket.RaycastParams = targetParams end
                             if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
-                            if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
-                            if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
-                        end)
-                    end
-
-                    local okCast, castObj = pcall(oldFn, caster, origin, dir, launchVel, castDataPacket, ...)
-
-                    if type(castDataPacket) == "table" then
-                        pcall(function()
-                            if hasOrigParams then castDataPacket.RaycastParams = origParams end
-                            if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
-                            if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
-                            if hasOrigAccel then castDataPacket.Acceleration = origAccel end
-                        end)
-                    end
-
-                    inAcHandler = false
-                    if okCast then
-                        if type(castObj) == "table" then
-                            pcall(function()
-                                if type(castObj.RayInfo) == "table" then
-                                    castObj.RayInfo.Parameters = targetParams
-                                    castObj.RayInfo.CanPierceCallback = pierceFn
-                                    castObj.RayInfo.MaxDistance = 9e9
-                                end
-                                if type(castObj.SetAcceleration) == "function" then
-                                    castObj:SetAcceleration(Vector3.zero)
-                                end
-                            end)
                         end
-                        return castObj
-                    end
-                    return oldFn(caster, origin, dir, launchVel, castDataPacket, ...)
+                    end)
                 end
 
                 local okCast, castObj = pcall(oldFn, caster, origin, dir, launchVel, castDataPacket, ...)
+
+                if type(castDataPacket) == "table" then
+                    pcall(function()
+                        if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
+                        if hasOrigAccel then castDataPacket.Acceleration = origAccel end
+                        if useWallbang then
+                            if hasOrigParams then castDataPacket.RaycastParams = origParams end
+                            if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
+                        end
+                    end)
+                end
+
                 inAcHandler = false
                 if okCast then
+                    if type(castObj) == "table" then
+                        pcall(function()
+                            if type(castObj.RayInfo) == "table" then
+                                castObj.RayInfo.MaxDistance = 9e9
+                                if useWallbang then
+                                    castObj.RayInfo.Parameters = targetParams
+                                    castObj.RayInfo.CanPierceCallback = pierceFn
+                                end
+                            end
+                            if type(castObj.SetAcceleration) == "function" then
+                                castObj:SetAcceleration(Vector3.zero)
+                            end
+                        end)
+                    end
                     return castObj
                 end
                 return oldFn(caster, origin, dir, launchVel, castDataPacket, ...)
@@ -7638,13 +7700,22 @@ local function buildPlainHubUI(onRefresh, onKill)
     -- Vehicles Tab (Clean: Fire Rate, Bullet Speed, Revert & Live Dump)
     do
         local G = Pages["Vehicles"]
-        addStatusCard(
+        local _, _, vehSyncSubLbl = addStatusCard(
             G,
             1,
             "🚜 Vehicle, Tank, Heli, Ship, Sub & Minigun Mods",
-            "Consistent Fire Rate · Bullet Speed · AI Predictive Turret Auto-Aim",
+            "Checking Roblox Studio Server Sync (YuiVehModSync)...",
             Theme.CyberCyan
         )
+        task.spawn(function()
+            task.wait(0.25)
+            if vehSyncSubLbl and vehSyncSubLbl.Parent then
+                local hasSrv = ReplicatedStorage:FindFirstChild("YuiVehModSync") ~= nil
+                vehSyncSubLbl.Text = hasSrv
+                    and "✅ Server+Client Sync Connected (Full Real Damage >600 RPM)"
+                    or "⚠️ Client-Only Mode (Add YuiServerVehMods.lua in Studio for >600 RPM dmg)"
+            end
+        end)
 
         addToggleCard(
             G, 2,
