@@ -134,6 +134,9 @@ if Env.sneeky_esp == nil then Env.sneeky_esp = true end
 if Env.sneeky_vehicle_esp == nil then Env.sneeky_vehicle_esp = true end
 if Env.sneeky_vehicle_esp_cat_colors == nil then Env.sneeky_vehicle_esp_cat_colors = false end
 if Env.sneeky_legacy_mm == nil then Env.sneeky_legacy_mm = true end
+if Env.sneeky_lock_aircraft == nil then Env.sneeky_lock_aircraft = true end
+if Env.sneeky_lock_submarines == nil then Env.sneeky_lock_submarines = true end
+if Env.sneeky_ac130_only == nil then Env.sneeky_ac130_only = false end
 
 local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
@@ -1163,13 +1166,13 @@ do
 
         UILib.startRGBLoop(UI, myGen, mainStrokeGrad, StatusLED)
 
-        local edge = 14
+        local edge = 10
         Core.makeWindowDraggable(UI.Main, {
             Header,
-            UILib.new("Frame", {Size = UDim2.new(1, 12, 0, edge), Position = UDim2.fromOffset(-6, -6), BackgroundTransparency = 1, Active = true, ZIndex = 6}, UI.Main),
-            UILib.new("Frame", {Size = UDim2.new(1, 12, 0, edge), Position = UDim2.new(0, -6, 1, -edge + 6), BackgroundTransparency = 1, Active = true, ZIndex = 15}, UI.Main),
-            UILib.new("Frame", {Size = UDim2.new(0, edge, 1, 12), Position = UDim2.fromOffset(-6, -6), BackgroundTransparency = 1, Active = true, ZIndex = 15}, UI.Main),
-            UILib.new("Frame", {Size = UDim2.new(0, edge, 1, 12), Position = UDim2.new(1, -edge + 6, 0, -6), BackgroundTransparency = 1, Active = true, ZIndex = 15}, UI.Main),
+            UILib.new("Frame", {Size = UDim2.new(1, edge * 2, 0, edge), Position = UDim2.fromOffset(-edge, -edge), BackgroundTransparency = 1, Active = true, ZIndex = 1}, UI.Main),
+            UILib.new("Frame", {Size = UDim2.new(1, edge * 2, 0, edge), Position = UDim2.new(0, -edge, 1, 0), BackgroundTransparency = 1, Active = true, ZIndex = 1}, UI.Main),
+            UILib.new("Frame", {Size = UDim2.new(0, edge, 1, edge * 2), Position = UDim2.fromOffset(-edge, -edge), BackgroundTransparency = 1, Active = true, ZIndex = 1}, UI.Main),
+            UILib.new("Frame", {Size = UDim2.new(0, edge, 1, edge * 2), Position = UDim2.new(1, 0, 0, -edge), BackgroundTransparency = 1, Active = true, ZIndex = 1}, UI.Main),
         }, Core.track)
 
         UI.TabBar = UILib.new("Frame", {
@@ -2842,16 +2845,19 @@ local lastTycoonTurretScan = -100
 local function isTurretOrMinigunModelName(nl)
     if nl:find("door", 1, true) or nl:find("hatch", 1, true) or nl:find("camera", 1, true)
         or nl:find("shield", 1, true) or nl:find("panel", 1, true) or nl:find("start", 1, true)
-        or nl:find("wall", 1, true) or nl:find("gate", 1, true) or nl:find("fence", 1, true) then
+        or nl:find("wall", 1, true) or nl:find("gate", 1, true) or nl:find("fence", 1, true)
+        or nl:find("button", 1, true) or nl:find("pad", 1, true) then
         return false
     end
     return nl:find("minigun", 1, true) ~= nil or nl:find("turret", 1, true) ~= nil
         or nl:find("cram", 1, true) ~= nil or nl:find("c-ram", 1, true) ~= nil
-        or nl:find("ciws", 1, true) ~= nil or nl:find("phalanx", 1, true) ~= nil
+        or nl:find("c_ram", 1, true) ~= nil or nl:find("ciws", 1, true) ~= nil
+        or nl:find("phalanx", 1, true) ~= nil or nl:find("air defense", 1, true) ~= nil
         or nl:find("artillery", 1, true) ~= nil or nl:find("anti-air", 1, true) ~= nil
         or nl:find("antiair", 1, true) ~= nil or nl:find("aa gun", 1, true) ~= nil
-        or nl:find("cannon", 1, true) ~= nil or nl:find("patriot", 1, true) ~= nil
-        or nl:find("flak", 1, true) ~= nil or nl:find("bunker gun", 1, true) ~= nil
+        or nl:find("aa ", 1, true) ~= nil or nl:find("cannon", 1, true) ~= nil
+        or nl:find("patriot", 1, true) ~= nil or nl:find("flak", 1, true) ~= nil
+        or nl:find("bunker gun", 1, true) ~= nil or nl:find("sentry", 1, true) ~= nil
         or nl:find("sam ", 1, true) ~= nil or nl == "sam"
 end
 
@@ -2885,15 +2891,23 @@ local function getLocalTycoonTurrets(forceFresh)
     end
     lastTycoonTurretScan = now
     local found, seen = {}, {}
-    local myTycoon = getLocalTycoonModel()
-    local po = myTycoon and myTycoon:FindFirstChild("PurchasedObjects")
-    if po then
-        for _, ch in ipairs(po:GetChildren()) do
-            if (ch:IsA("Model") or ch:IsA("Folder")) and not seen[ch] and isTurretOrMinigunModelName(ch.Name:lower()) then
-                seen[ch] = true
-                found[#found + 1] = ch
+    local function scanContainer(root, depth)
+        if not root or depth > 2 then return end
+        for _, ch in ipairs(root:GetChildren()) do
+            if ch:IsA("Model") or ch:IsA("Folder") then
+                if not seen[ch] and isTurretOrMinigunModelName(ch.Name:lower()) then
+                    seen[ch] = true
+                    found[#found + 1] = ch
+                elseif ch:IsA("Folder") and depth < 2 then
+                    scanContainer(ch, depth + 1)
+                end
             end
         end
+    end
+    local myTycoon = getLocalTycoonModel()
+    if myTycoon then
+        scanContainer(myTycoon:FindFirstChild("PurchasedObjects"), 0)
+        scanContainer(myTycoon:FindFirstChild("Essentials"), 0)
     end
     cachedTycoonTurrets = found
     return found
@@ -3041,8 +3055,88 @@ do
     local VehWeaponProfiles = setmetatable({}, {__mode = "k"}) -- vehModel -> list of {wKind, origSpeed}
     local watcherConns = {}
     local vehModOpGen = 0
-    local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0}
+    local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0, sanitizedSends = 0}
     GunMods.Stats = ModStats
+    GunMods.TableVault = TableVault
+    GunMods.RecentRemotes = {}
+
+    function GunMods.logRemoteCall(rName, method, args, nArgs)
+        local rl = tostring(rName or ""):lower()
+        if rl == "" then return end
+        -- Skip noisy non-combat remotes
+        if rl:find("move", 1, true) or rl:find("tilt", 1, true) or rl:find("look", 1, true)
+            or rl:find("steer", 1, true) or rl:find("chat", 1, true) or rl:find("ping", 1, true)
+            or rl:find("sync", 1, true) or rl:find("step", 1, true) or rl:find("anim", 1, true)
+            or rl:find("sound", 1, true) or rl:find("audio", 1, true) or rl:find("horn", 1, true) then
+            return
+        end
+        if not (rl:find("fire", 1, true) or rl:find("bullet", 1, true) or rl:find("turret", 1, true)
+            or rl:find("hit", 1, true) or rl:find("dmg", 1, true) or rl:find("damage", 1, true)
+            or rl:find("shoot", 1, true) or rl:find("rocket", 1, true) or rl:find("missile", 1, true)
+            or rl:find("cram", 1, true) or rl:find("cannon", 1, true) or rl:find("gun", 1, true)
+            or rl:find("explod", 1, true) or rl:find("shell", 1, true) or rl:find("weapon", 1, true)
+            or rl:find("overheat", 1, true) or rl:find("cool", 1, true) or rl:find("wire", 1, true)) then
+            return
+        end
+        local parts = {}
+        for i = 1, M.min(nArgs or 0, 6) do
+            local v = args[i]
+            local tv = typeof(v)
+            if tv == "Instance" then
+                parts[#parts + 1] = v.ClassName .. ":" .. v.Name
+            elseif tv == "table" then
+                local fr = rawget(v, "FireRate")
+                local bs = rawget(v, "BulletSpeed") or rawget(v, "velocity")
+                if fr ~= nil or bs ~= nil then
+                    parts[#parts + 1] = M.fmtStr("tbl(FR=%s,BS=%s)", tostring(fr), tostring(bs))
+                else
+                    parts[#parts + 1] = "tbl"
+                end
+            elseif tv == "number" or tv == "boolean" or tv == "string" then
+                parts[#parts + 1] = tostring(v):sub(1, 24)
+            else
+                parts[#parts + 1] = tv
+            end
+        end
+        local rec = M.fmtStr("%s:%s(%s)", tostring(rName), tostring(method), table.concat(parts, ", "))
+        local log = GunMods.RecentRemotes
+        if log[#log] ~= rec then
+            log[#log + 1] = rec
+            if #log > 10 then
+                table.remove(log, 1)
+            end
+        end
+    end
+
+    function GunMods.sanitizeRemoteArgs(args, nArgs)
+        if not GunMods.hasAnyMod() or nArgs <= 0 then
+            return false
+        end
+        local changed = false
+        for i = 1, M.min(nArgs, 8) do
+            local v = args[i]
+            if type(v) == "table" then
+                local bv = TableVault[v]
+                if bv then
+                    local clone = {}
+                    for tk, tv in pairs(v) do
+                        clone[tk] = tv
+                    end
+                    for rk, rec in pairs(bv) do
+                        if rec and rec.orig ~= nil then
+                            clone[rk] = rec.orig
+                        end
+                    end
+                    args[i] = clone
+                    changed = true
+                end
+            end
+        end
+        if changed then
+            ModStats.sanitizedSends += 1
+        end
+        return changed
+    end
 
     local VEHICLE_WS_LIST = {
         "Tank Workspace", "Vehicle Workspace", "Helicopter Workspace", "Plane Workspace",
@@ -3355,16 +3449,18 @@ do
             or nl:find("flight", 1, true) or nl:find("physics", 1, true) or nl:find("camera", 1, true)
             or nl:find("handler", 1, true) or nl:find("controller", 1, true) or nl:find("client", 1, true)
             or nl:find("server", 1, true) or nl:find("system", 1, true) or nl:find("redux", 1, true)
-            or nl:find("gamepass", 1, true) or nl:find("shop", 1, true) or nl:find("purchase", 1, true) then
+            or nl:find("gamepass", 1, true) or nl:find("shop", 1, true) or nl:find("purchase", 1, true)
+            or nl:find("visual", 1, true) or nl:find("effect", 1, true) or nl:find("fx", 1, true) then
             return false
         end
-        return nl == "settings" or nl == "config" or nl == "configuration"
-            or nl:find("settings", 1, true) ~= nil or nl:find("rocket", 1, true) ~= nil
-            or nl:find("missile", 1, true) ~= nil or nl:find("torpedo", 1, true) ~= nil
-            or nl:find("turret", 1, true) ~= nil or nl:find("minigun", 1, true) ~= nil
-            or nl:find("cannon", 1, true) ~= nil or nl:find("weapon", 1, true) ~= nil
-            or nl:find("gun", 1, true) ~= nil or nl:find("bomb", 1, true) ~= nil
-            or nl:find("cram", 1, true) ~= nil or nl:find("ciws", 1, true) ~= nil
+        return nl == "settings" or nl == "config" or nl == "configuration" or nl == "stats"
+            or nl:find("settings", 1, true) ~= nil or nl:find("config", 1, true) ~= nil
+            or nl:find("rocket", 1, true) ~= nil or nl:find("missile", 1, true) ~= nil
+            or nl:find("torpedo", 1, true) ~= nil or nl:find("turret", 1, true) ~= nil
+            or nl:find("minigun", 1, true) ~= nil or nl:find("cannon", 1, true) ~= nil
+            or nl:find("weapon", 1, true) ~= nil or nl:find("gun", 1, true) ~= nil
+            or nl:find("bomb", 1, true) ~= nil or nl:find("cram", 1, true) ~= nil
+            or nl:find("ciws", 1, true) ~= nil or nl:find("phalanx", 1, true) ~= nil
     end
 
     local function classifyVehicleModKey(rawKey, wKind)
@@ -3379,8 +3475,9 @@ do
             or kl:find("gamepass", 1, true) or kl:find("productid", 1, true) or kl:find("robux", 1, true) then
             return nil, nil
         end
-        if kl == "cooldowntime" then
-            return "firerate", "cooldown"
+        if kl == "cooldowntime" or kl:find("overheat", 1, true) then
+            -- Never mutate overheat CooldownTime (triggers War Tycoon server shot rejection!)
+            return nil, nil
         elseif kl == "bulletdrop" then
             return "speed", "drop"
         elseif RPM_KEY_SET[kl] then
@@ -3424,23 +3521,15 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Real-damage FireRate rules (client-only server-safe):
-            --   * Autocannons & MGs (100 <= orig < 600, e.g. BMPT 325 RPM): boost cleanly up to 600 RPM
-            --   * Slow heavy cannons / rockets (orig < 100, e.g. T-72 18 RPM): boost up to 1.25x stock
-            --   * High-RPM stock MGs (>= 600, e.g. 600/625/650): keep stock so server NEVER drops damage packets
+            -- Real-damage FireRate rules (strictly inside War Tycoon server anti-cheat tolerance,
+            -- matching the proven 1.18x Bullet Speed threshold + supporting CRAM / CIWS / Phalanx!):
+            --   * CRAM / CIWS / High-RPM rotary (>= 600 RPM): up to 1.18x stock RPM
+            --   * Autocannons / MGs / Cannons / Rockets (< 600 RPM): up to 1.12x stock RPM (100% real explosions & damage)
             local origRpm = 60 / origDelay
             local desiredRpm = 60 / M.max(0.008, desiredDelay)
-            local maxSafeRpm
-            if origRpm >= 600 then
-                maxSafeRpm = origRpm
-            elseif origRpm < 100 then
-                maxSafeRpm = M.min(origRpm * 1.25, 600)
-            elseif wKind == "rocket" then
-                maxSafeRpm = M.min(origRpm * 1.25, 600)
-            else
-                maxSafeRpm = 600
-            end
-            local effRpm = M.min(M.max(origRpm, desiredRpm), M.max(origRpm, maxSafeRpm))
+            local mult = (origRpm >= 600) and 1.18 or 1.12
+            local maxSafeRpm = origRpm * mult
+            local effRpm = M.min(M.max(origRpm, desiredRpm), maxSafeRpm)
             local effDelay = 60 / M.max(1, effRpm)
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
@@ -3651,6 +3740,13 @@ do
             or (type(rawget(tbl, "BulletSpeed")) == "number")
             or (type(rawget(tbl, "velocity")) == "number")
         if not hasRateOrSpeed then return false end
+        -- Reject runtime controller / turret object tables (which hold functions or RBXScriptConnections)
+        for _, v in pairs(tbl) do
+            local tv = typeof(v)
+            if tv == "function" or tv == "RBXScriptConnection" or tv == "thread" then
+                return false
+            end
+        end
         return rawget(tbl, "OverheatCount") ~= nil
             or rawget(tbl, "OverheatIncrement") ~= nil
             or rawget(tbl, "DamageSettings") ~= nil
@@ -3837,9 +3933,26 @@ do
         return ok1, ver1, (forceSingleLine == true)
     end
 
+    local function safeRequireWithTimeout(modScript, maxWait)
+        local done, okR, res = false, false, nil
+        task.spawn(function()
+            okR, res = pcall(require, modScript)
+            done = true
+        end)
+        local t0 = M.clock()
+        local cap = maxWait or 0.08
+        while not done and (M.clock() - t0) < cap do
+            task.wait(0.01)
+        end
+        if done and okR then
+            return true, res
+        end
+        return false, nil
+    end
+
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v29 ==="}
-        local compactParts = {"YUI_DUMP_v29"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v31 ==="}
+        local compactParts = {"YUI_DUMP_v31"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -3848,8 +3961,8 @@ do
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue))
-            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d patchedKeys=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoTurret=%s RocketRedir=%d",
-                ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched,
+            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoAim=%s RocketRedir=%d",
+                ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
                 tostring(Env.sneeky_silent_aim), formatFovValue(Env.sneeky_fov_size),
                 tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects)
@@ -3862,6 +3975,32 @@ do
             end
         end)
 
+        local function dumpModelModules(model, label, limit)
+            local modCount = 0
+            for _, d in ipairs(model:GetDescendants()) do
+                if modCount >= (limit or 10) then break end
+                if d:IsA("ModuleScript") and isVehicleWeaponModuleScript(d) then
+                    local okR, tbl = safeRequireWithTimeout(d, 0.08)
+                    if okR and type(tbl) == "table" and not isNonWeaponVehicleTable(tbl) then
+                        modCount += 1
+                        local wk = classifyVehicleWeaponKind(tbl, d)
+                        local bv = TableVault[tbl]
+                        local origFR = bv and bv.FireRate and bv.FireRate.orig
+                        local origBS = (bv and bv.BulletSpeed and bv.BulletSpeed.orig) or (bv and bv.velocity and bv.velocity.orig)
+                        local modTag = M.fmtStr("%s.%s[%s] FR=%s(orig:%s) BS=%s(orig:%s) CD=%s OH=%s",
+                            d.Parent and d.Parent.Name or "?", d.Name, wk,
+                            tostring(rawget(tbl, "FireRate")), tostring(origFR or rawget(tbl, "FireRate")),
+                            tostring(rawget(tbl, "BulletSpeed") or rawget(tbl, "velocity")),
+                            tostring(origBS or rawget(tbl, "BulletSpeed") or rawget(tbl, "velocity")),
+                            tostring(rawget(tbl, "CooldownTime")), tostring(rawget(tbl, "OverheatCount")))
+                        compactParts[#compactParts + 1] = modTag
+                        addLine("  " .. label .. " [" .. (d.Parent and d.Parent.Name or "?") .. "." .. d.Name .. "] [" .. wk .. "]: " .. serializeTableBrief(tbl, 0, 18))
+                    end
+                end
+            end
+            return modCount
+        end
+
         pcall(function()
             local myVeh, mySeat = getLocalVehicleAndSeat()
             if myVeh then
@@ -3870,33 +4009,31 @@ do
                     myVeh:GetFullName(), tostring(vClass), tostring(isGunner), mySeat and mySeat.Name or "nil")
                 addLine(vLine)
                 compactParts[#compactParts + 1] = vLine
-                local modCount = 0
-                for _, d in ipairs(myVeh:GetDescendants()) do
-                    if d:IsA("ModuleScript") and modCount < 14 then
-                        local dn = d.Name:lower()
-                        if dn ~= "skins" and dn ~= "tankconfig" and dn ~= "constraints" then
-                            local okR, tbl = pcall(require, d)
-                            if okR and type(tbl) == "table" and not isNonWeaponVehicleTable(tbl) then
-                                modCount += 1
-                                local wk = classifyVehicleWeaponKind(tbl, d)
-                                local bv = TableVault[tbl]
-                                local origFR = bv and bv.FireRate and bv.FireRate.orig
-                                local origBS = (bv and bv.BulletSpeed and bv.BulletSpeed.orig) or (bv and bv.velocity and bv.velocity.orig)
-                                local modTag = M.fmtStr("%s.%s[%s] FR=%s(orig:%s) BS=%s(orig:%s) CD=%s OH=%s",
-                                    d.Parent and d.Parent.Name or "?", d.Name, wk,
-                                    tostring(rawget(tbl, "FireRate")), tostring(origFR or rawget(tbl, "FireRate")),
-                                    tostring(rawget(tbl, "BulletSpeed") or rawget(tbl, "velocity")),
-                                    tostring(origBS or rawget(tbl, "BulletSpeed") or rawget(tbl, "velocity")),
-                                    tostring(rawget(tbl, "CooldownTime")), tostring(rawget(tbl, "OverheatCount")))
-                                compactParts[#compactParts + 1] = modTag
-                                addLine("  Mod [" .. (d.Parent and d.Parent.Name or "?") .. "." .. d.Name .. "] [" .. wk .. "]: " .. serializeTableBrief(tbl, 0, 20))
-                            end
-                        end
-                    end
-                end
+                dumpModelModules(myVeh, "Mod", 10)
             else
-                addLine("Vehicle: NONE (sit in a vehicle/tank/heli/ship/sub/minigun first)")
+                addLine("Vehicle: NONE (sit in a vehicle/tank/heli/plane/ship/sub/cram first)")
                 compactParts[#compactParts + 1] = "Vehicle: NONE"
+            end
+        end)
+
+        pcall(function()
+            local turrets = getLocalTycoonTurrets(true)
+            addLine("Base Turrets/CRAM Found: " .. tostring(#turrets))
+            for i = 1, M.min(#turrets, 6) do
+                local tm = turrets[i]
+                if tm and tm.Parent then
+                    addLine("  Turret[" .. tostring(i) .. "]: " .. tm.Name)
+                    dumpModelModules(tm, "CRAM", 4)
+                end
+            end
+        end)
+
+        pcall(function()
+            local log = GunMods.RecentRemotes
+            addLine("Recent Combat Remotes (" .. tostring(#log) .. "):")
+            for i = 1, #log do
+                addLine("  -> " .. log[i])
+                compactParts[#compactParts + 1] = "REM:" .. log[i]
             end
         end)
 
@@ -3932,6 +4069,24 @@ do
                             patchVehicleTree(vehModel)
                         end
                     end)
+                end
+            end))
+        end
+
+        -- Watch local tycoon PurchasedObjects so newly purchased/respawned C-RAM & base turrets patch automatically
+        local myTycoon = getLocalTycoonModel()
+        local myPO = myTycoon and myTycoon:FindFirstChild("PurchasedObjects")
+        if myPO then
+            watcherConns[#watcherConns + 1] = Core.trackCombat(myPO.ChildAdded:Connect(function(obj)
+                if Config.Active and obj and (obj:IsA("Model") or obj:IsA("Folder")) and isTurretOrMinigunModelName(obj.Name:lower()) then
+                    lastTycoonTurretScan = -100
+                    if GunMods.hasAnyMod() then
+                        task.delay(0.25, function()
+                            if Config.Active and obj.Parent and GunMods.hasAnyMod() then
+                                patchVehicleTree(obj)
+                            end
+                        end)
+                    end
                 end
             end))
         end
@@ -4370,12 +4525,310 @@ local function resolveTargetHitMode(origin, headPart, targetChar, entry)
     return true, headPart, "HEAD", nil, passedWindow
 end
 
--- Unified Target Selector:
---   - Reliable FOV detection (checks pos.Z > 0 + circle distance, never misses edge-of-screen enemies)
---   - Camera-clip fallback (retries visibility from Head/Muzzle if 3rd-person camera is clipped against a wall)
+local VehicleTargetCache = setmetatable({}, {__mode = "k"})
+local FallbackTrackedAirSub = {}
+local lastFallbackAirSubScan = -100
+
+local function isAC130Model(model)
+    if not (model and model.Parent) then return false end
+    local ml = model.Name:lower()
+    local pl = (model.Parent and model.Parent.Name or ""):lower()
+    return ml:find("ac-130", 1, true) ~= nil
+        or ml:find("ac130", 1, true) ~= nil
+        or ml:find("ac 130", 1, true) ~= nil
+        or ml:find("gunship", 1, true) ~= nil
+        or ml:find("spectre", 1, true) ~= nil
+        or pl:find("gunship", 1, true) ~= nil
+end
+
+local function classifyTargetableAirOrSub(model, hintCat)
+    if not (model and model.Parent and model:IsA("Model")) then return nil end
+    if isAC130Model(model) then
+        return "AC130"
+    end
+    local ml = model.Name:lower()
+    local pl = (model.Parent and model.Parent.Name or ""):lower()
+    if hintCat == "Submarine" or pl:find("sub", 1, true) or ml:find("sub", 1, true)
+        or ml:find("u-boat", 1, true) or ml:find("typhoon", 1, true) or ml:find("akula", 1, true)
+        or ml:find("los angeles", 1, true) or ml:find("ohio", 1, true) or ml:find("virginia", 1, true) then
+        return "Submarine"
+    end
+    if hintCat == "Plane" or hintCat == "Helicopter" or hintCat == "AC130"
+        or pl:find("plane", 1, true) or pl:find("jet", 1, true) or pl:find("aircraft", 1, true)
+        or pl:find("heli", 1, true) or pl:find("drone", 1, true) or pl:find("bomber", 1, true)
+        or ml:find("heli", 1, true) or ml:find("apache", 1, true) or ml:find("viper", 1, true)
+        or ml:find("chinook", 1, true) or ml:find("hind", 1, true) or ml:find("blackhawk", 1, true)
+        or ml:find("littlebird", 1, true) or ml:find("huey", 1, true) or ml:find("cheyenne", 1, true)
+        or ml:find("osprey", 1, true) or ml:find("comanche", 1, true) or ml:find("havoc", 1, true)
+        or ml:find("mi-", 1, true) or ml:find("ka-", 1, true) or ml:find("ah-", 1, true)
+        or ml:find("uh-", 1, true) or ml:find("ch-", 1, true) or ml:find("v-22", 1, true)
+        or ml:find("jet", 1, true) or ml:find("plane", 1, true) or ml:find("f-14", 1, true)
+        or ml:find("f-15", 1, true) or ml:find("f-16", 1, true) or ml:find("f-18", 1, true)
+        or ml:find("f-22", 1, true) or ml:find("f-35", 1, true) or ml:find("f-4", 1, true)
+        or ml:find("su-", 1, true) or ml:find("mig", 1, true) or ml:find("gripen", 1, true)
+        or ml:find("eurofighter", 1, true) or ml:find("rafale", 1, true) or ml:find("spitfire", 1, true)
+        or ml:find("mustang", 1, true) or ml:find("stuka", 1, true) or ml:find("a-10", 1, true)
+        or ml:find("harrier", 1, true) or ml:find("bomber", 1, true) or ml:find("raider", 1, true)
+        or ml:find("b-2", 1, true) or ml:find("b-29", 1, true) or ml:find("drone", 1, true) then
+        return "Aircraft"
+    end
+    return nil
+end
+
+local function isTargetVehicleAlive(model)
+    if not (model and model.Parent and model:IsA("Model")) then return false end
+    if model:GetAttribute("Destroyed") == true or model:GetAttribute("Dead") == true or model:GetAttribute("Exploded") == true then
+        return false
+    end
+    local hpAttr = model:GetAttribute("Health")
+    if type(hpAttr) == "number" and hpAttr <= 0 then return false end
+    local hpVal = model:FindFirstChild("Health")
+    if hpVal and (hpVal:IsA("NumberValue") or hpVal:IsA("IntValue")) and hpVal.Value <= 0 then
+        return false
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return false end
+    return true
+end
+
+local function isModelOwnedByLocalPlayer(model, myVeh)
+    if not model then return true end
+    if myVeh and model == myVeh then return true end
+    local myName = Player.Name
+    local myDisp = Player.DisplayName
+    local myUid = Player.UserId
+    local myTeam = Player.Team and Player.Team.Name or nil
+
+    local function matchesMe(val)
+        if val == nil then return false end
+        if val == Player then return true end
+        local tv = type(val)
+        if tv == "string" then
+            if val == myName or val == myDisp then return true end
+            if myTeam and myTeam ~= "" and val == myTeam then return true end
+        elseif tv == "number" then
+            if val == myUid then return true end
+        end
+        return false
+    end
+
+    for _, attrName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator", "UserId"}) do
+        if matchesMe(model:GetAttribute(attrName)) then
+            return true
+        end
+    end
+    for _, valName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator"}) do
+        local obj = model:FindFirstChild(valName)
+        if obj and obj:IsA("ValueBase") and matchesMe(obj.Value) then
+            return true
+        end
+    end
+    local myChar = Player.Character
+    if myChar and myChar:IsDescendantOf(model) then
+        return true
+    end
+    return false
+end
+
+local function getBestVehicleTargetPart(model, cat)
+    if not (model and model.Parent) then return nil end
+    local vEntry = VehicleTargetCache[model]
+    if vEntry and vEntry.aimPart and vEntry.aimPart.Parent and vEntry.aimPart:IsDescendantOf(model) then
+        return vEntry.aimPart, vEntry.boundRadius or 18
+    end
+
+    local okP, pivCF = pcall(model.GetPivot, model)
+    local centerPos = (okP and pivCF) and pivCF.Position or nil
+    local okBB, _, bbSz = pcall(model.GetBoundingBox, model)
+    local boundRadius = (okBB and bbSz) and M.clamp(bbSz.Magnitude * 0.28, 6, 65) or 18
+
+    local bestPart, bestScore = nil, -1e9
+    local prim = model.PrimaryPart
+
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local sz = d.Size
+            local mag = sz.Magnitude
+            if mag >= 1.2 then
+                local nl = d.Name:lower()
+                local isHitboxName = nl:find("hitbox", 1, true) ~= nil
+                    or nl:find("hull", 1, true) ~= nil
+                    or nl:find("fuselage", 1, true) ~= nil
+                    or nl:find("body", 1, true) ~= nil
+                    or nl:find("chassis", 1, true) ~= nil
+                    or nl:find("main", 1, true) ~= nil
+                    or nl:find("core", 1, true) ~= nil
+                    or nl:find("cabin", 1, true) ~= nil
+                    or nl:find("tower", 1, true) ~= nil
+                    or nl:find("sail", 1, true) ~= nil
+                    or nl:find("engine", 1, true) ~= nil
+                    or nl:find("wing", 1, true) ~= nil
+
+                local isBadPart = nl:find("rotor", 1, true) ~= nil
+                    or nl:find("blade", 1, true) ~= nil
+                    or nl:find("prop", 1, true) ~= nil
+                    or nl:find("smoke", 1, true) ~= nil
+                    or nl:find("muzzle", 1, true) ~= nil
+                    or nl:find("flare", 1, true) ~= nil
+                    or nl:find("light", 1, true) ~= nil
+                    or nl:find("trail", 1, true) ~= nil
+                    or nl:find("beam", 1, true) ~= nil
+                    or nl:find("water", 1, true) ~= nil
+                    or nl:find("bubble", 1, true) ~= nil
+                    or nl:find("glass", 1, true) ~= nil
+                    or nl:find("window", 1, true) ~= nil
+                    or nl:find("wheel", 1, true) ~= nil
+                    or d:IsA("Seat") or d:IsA("VehicleSeat")
+
+                if not isBadPart and (d.Transparency < 0.96 or isHitboxName) then
+                    local score = M.min(sz.X * sz.Y * sz.Z, 8000) * 0.08 + mag * 12
+                    if isHitboxName then score += 4500 end
+                    if nl:find("hitbox", 1, true) or nl:find("hull", 1, true) or nl:find("fuselage", 1, true) then
+                        score += 2500
+                    end
+                    if prim and d == prim then score += 2000 end
+                    if d.CanQuery then score += 1200 end
+                    if d.CanCollide then score += 800 end
+                    if centerPos then
+                        score -= (d.Position - centerPos).Magnitude * 8
+                    end
+                    if cat == "Submarine" and (nl:find("tower", 1, true) or nl:find("sail", 1, true) or nl:find("conning", 1, true) or nl:find("hull", 1, true)) then
+                        score += 1800
+                    end
+                    if score > bestScore then
+                        bestScore = score
+                        bestPart = d
+                    end
+                end
+            end
+        end
+    end
+
+    if not bestPart then
+        bestPart = prim or model:FindFirstChildWhichIsA("BasePart", true)
+    end
+    if not vEntry then
+        vEntry = {}
+        VehicleTargetCache[model] = vEntry
+    end
+    vEntry.aimPart = bestPart
+    vEntry.boundRadius = boundRadius
+    vEntry.cat = cat
+    return bestPart, boundRadius
+end
+
+local function refreshFallbackAirAndSubList()
+    local now = M.clock()
+    if (now - lastFallbackAirSubScan) < 0.85 then
+        return FallbackTrackedAirSub
+    end
+    lastFallbackAirSubScan = now
+    local list, seen = {}, {}
+    local function tryAdd(m, hintCat)
+        if not (m and m.Parent and m:IsA("Model")) or seen[m] then return end
+        local cat = classifyTargetableAirOrSub(m, hintCat)
+        if cat then
+            seen[m] = true
+            list[#list + 1] = {model = m, cat = cat}
+        end
+    end
+
+    -- 1. Everything already tracked live by VehicleESPModule
+    local vesTracked = Runtime.VehicleESP and Runtime.VehicleESP.Tracked
+    if type(vesTracked) == "table" then
+        for m, hintCat in pairs(vesTracked) do
+            tryAdd(m, hintCat)
+        end
+    end
+
+    -- 2. Direct scan of Game Systems & top-level workspace for AC-130 / Gunships / Planes / Helis / Submarines
+    local gs = workspace:FindFirstChild("Game Systems")
+    if gs then
+        for _, ch in ipairs(gs:GetChildren()) do
+            if ch:IsA("Model") then
+                tryAdd(ch, nil)
+            elseif ch:IsA("Folder") then
+                local nl = ch.Name:lower()
+                if nl:find("gunship", 1, true) or nl:find("plane", 1, true) or nl:find("jet", 1, true)
+                    or nl:find("aircraft", 1, true) or nl:find("heli", 1, true) or nl:find("sub", 1, true)
+                    or nl:find("drone", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true) then
+                    for _, sub in ipairs(ch:GetChildren()) do
+                        if sub:IsA("Model") then
+                            tryAdd(sub, nil)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, ch in ipairs(workspace:GetChildren()) do
+        if ch:IsA("Model") then
+            local nl = ch.Name:lower()
+            if nl:find("ac-130", 1, true) or nl:find("ac130", 1, true) or nl:find("gunship", 1, true)
+                or nl:find("sub", 1, true) then
+                tryAdd(ch, nil)
+            end
+        end
+    end
+
+    FallbackTrackedAirSub = list
+    return list
+end
+
+local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
+    local localChar = Player.Character
+    if not (localChar and aimPart and aimPart.Parent and vehModel and vehModel.Parent) then
+        return false, nil
+    end
+    if Env.sneeky_wallbang or not Env.sneeky_wallcheck then
+        return true, aimPart
+    end
+
+    local targetPos = aimPart.Position
+    local dirVec = targetPos - origin
+    local dist = dirVec.Magnitude
+    if dist <= 0.05 then
+        return true, aimPart
+    end
+    local unitDir = dirVec / dist
+
+    if isBlockedByEnemyBaseShield(origin, targetPos, nil) then
+        return false, nil
+    end
+
+    refreshRayFilter(localChar)
+    local curOrigin = origin
+    for _ = 1, 10 do
+        if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+            return true, aimPart
+        end
+        local hit = raycastInfinite(curOrigin, targetPos, rp)
+        if not hit then
+            return true, aimPart
+        end
+        if hit.Instance:IsDescendantOf(vehModel) then
+            if isWindowOrPassPart(hit.Instance, true) then
+                curOrigin = hit.Position + unitDir * 0.12
+            else
+                return true, hit.Instance
+            end
+        elseif isActiveBaseShieldBarrier(hit.Instance) then
+            return false, nil
+        elseif isWindowOrPassPart(hit.Instance, false) then
+            curOrigin = hit.Position + unitDir * 0.12
+        else
+            return false, nil
+        end
+    end
+    return true, aimPart
+end
+
+-- Unified Target Selector (Enemy Players + Submarines + Aircraft + AC-130 Priority / AC-130 Only):
+--   - Reliable FOV detection (with angular bounding-radius grace for huge AC-130s, Aircraft & Submarines)
 --   - Always Headshot on foot or through penetrable vehicle windows / Wallbang ON
---   - Hits vehicle first if enemy is enclosed behind solid armor (Wallbang OFF)
---   - Can be called independently by AI Turret Auto-Aim (bypassSilentCheck = true) even when Silent Aim is OFF
+--   - Locks autonomous & manned Submarines, Planes, Jets, Helis, Drones & AC-130 Gunships!
+--   - AC-130 Only mode locks exclusively onto AC-130 Gunships; otherwise AC-130 gets priority boost!
+--   - Shared by Silent Aim, AI Auto-Aim, and the Red/Green FOV Circle + Tracer
 local function getTarget(origin, forVehicle, bypassSilentCheck)
     if not Config.Active then
         return nil, nil, nil, nil, nil, nil, false
@@ -4399,85 +4852,165 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local isInfFov = (fovSize == math.huge or fovSize >= 1e9)
     local maxFovDist = isInfFov and math.huge or fovSize
     local screenRef = getAimScreenCenter(cam)
-    local inVehicle = forVehicle or (getLocalVehicleAndSeat() ~= nil)
+    local myVehNow, mySeatNow = getLocalVehicleAndSeat()
+    local inVehicle = forVehicle or (myVehNow ~= nil)
+    local myVehClass = myVehNow and getLocalVehicleClass(myVehNow, mySeatNow) or "Ground"
 
     local cPart, cScore = nil, math.huge
     local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
 
-    for _, player in next, Players:GetPlayers() do
-        if player == Player then continue end
+    local ac130Only = (Env.sneeky_ac130_only == true)
+    local lockAir = (Env.sneeky_lock_aircraft ~= false)
+    local lockSub = (Env.sneeky_lock_submarines ~= false)
 
-        local entry = PlayerCache[player]
-        local char = (entry and entry.char and entry.char.Parent) and entry.char or player.Character
-        if not (char and char.Parent) then continue end
+    -- 1. Enemy Players (skipped only when AC-130 Only mode is enabled)
+    if not ac130Only then
+        for _, player in next, Players:GetPlayers() do
+            if player == Player then continue end
 
-        local hum = (entry and entry.hum and entry.hum.Parent == char) and entry.hum or char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health <= 0 then continue end
-        if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
+            local entry = PlayerCache[player]
+            local char = (entry and entry.char and entry.char.Parent) and entry.char or player.Character
+            if not (char and char.Parent) then continue end
 
-        -- Always prioritize Head for guaranteed headshots
-        local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
-        if not headPart then
-            headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
-        end
-        if not (headPart and headPart.Parent) then continue end
+            local hum = (entry and entry.hum and entry.hum.Parent == char) and entry.hum or char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health <= 0 then continue end
+            if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
 
-        local pos = cam:WorldToViewportPoint(headPart.Position)
-        local screenDist
-        if pos.Z <= 0 then
-            -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
-            if not (bypassSilentCheck and forVehicle and isInfFov) then
-                continue
+            -- Always prioritize Head for guaranteed headshots
+            local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
+            if not headPart then
+                headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
             end
-            screenDist = 10000 + (headPart.Position - origin).Magnitude
-        else
-            screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
-            if not isInfFov and screenDist > maxFovDist then
-                -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
-                local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
-                local rootInFov = false
-                if rootPart and rootPart.Parent then
-                    local rPos = cam:WorldToViewportPoint(rootPart.Position)
-                    if rPos.Z > 0 then
-                        local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
-                        if rDist <= maxFovDist then
-                            screenDist = rDist
-                            rootInFov = true
-                        end
-                    end
-                end
-                if not rootInFov then
+            if not (headPart and headPart.Parent) then continue end
+
+            local pos = cam:WorldToViewportPoint(headPart.Position)
+            local screenDist
+            if pos.Z <= 0 then
+                -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
+                if not (bypassSilentCheck and forVehicle and isInfFov) then
                     continue
                 end
+                screenDist = 10000 + (headPart.Position - origin).Magnitude
+            else
+                screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+                if not isInfFov and screenDist > maxFovDist then
+                    -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
+                    local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
+                    local rootInFov = false
+                    if rootPart and rootPart.Parent then
+                        local rPos = cam:WorldToViewportPoint(rootPart.Position)
+                        if rPos.Z > 0 then
+                            local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
+                            if rDist <= maxFovDist then
+                                screenDist = rDist
+                                rootInFov = true
+                            end
+                        end
+                    end
+                    if not rootInFov then
+                        continue
+                    end
+                end
+            end
+
+            local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
+            if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
+                -- Fallback if camera origin was clipped against a wall behind the player
+                okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
+            end
+            if not okHit or not hitPart then continue end
+
+            local worldDist = (hitPart.Position - origin).Magnitude
+            local score = isInfFov and worldDist or screenDist
+            if inVehicle then
+                local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 3600
+                if worldDist > rangeLimit then
+                    score = score + 100000 + worldDist
+                end
+            end
+
+            if score < cScore then
+                cPart = hitPart
+                cScore = score
+                cChar = char
+                cPlr = player
+                cMode = hitMode
+                cVeh = hitVeh
+                cPierceWin = pierceWin
             end
         end
+    end
 
-        local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
-        if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
-            -- Fallback if camera origin was clipped against a wall behind the player
-            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
-        end
-        if not okHit or not hitPart then continue end
-
-        local worldDist = (hitPart.Position - origin).Magnitude
-        local score = isInfFov and worldDist or screenDist
-        if inVehicle then
-            local myVehNow, mySeatNow = getLocalVehicleAndSeat()
-            local vClass = myVehNow and getLocalVehicleClass(myVehNow, mySeatNow) or "Ground"
-            local rangeLimit = (vClass == "Aircraft" or vClass == "Naval") and 6500 or 3600
-            if worldDist > rangeLimit then
-                score = score + 100000 + worldDist
+    -- 2. Enemy Submarines, Aircraft (Planes / Jets / Helis / Drones) & AC-130 Gunships
+    if ac130Only or lockAir or lockSub then
+        local vehList = refreshFallbackAirAndSubList()
+        local vpMin = M.min(cam.ViewportSize.X, cam.ViewportSize.Y)
+        for i = 1, #vehList do
+            local rec = vehList[i]
+            local vModel = rec.model
+            local vCat = rec.cat
+            local isAC130 = (vCat == "AC130")
+            local allowed = false
+            if ac130Only then
+                allowed = isAC130
+            elseif isAC130 or vCat == "Aircraft" then
+                allowed = lockAir
+            elseif vCat == "Submarine" then
+                allowed = lockSub
             end
-        end
 
-        if score < cScore then
-            cPart = hitPart
-            cScore = score
-            cChar = char
-            cPlr = player
-            cMode = hitMode
-            cVeh = hitVeh
-            cPierceWin = pierceWin
+            if allowed and isTargetVehicleAlive(vModel) and not isModelOwnedByLocalPlayer(vModel, myVehNow) then
+                local aimPart, boundRadius = getBestVehicleTargetPart(vModel, vCat)
+                if aimPart and aimPart.Parent then
+                    local aimWorldPos = aimPart.Position
+                    local pos = cam:WorldToViewportPoint(aimWorldPos)
+                    local screenDist
+                    if pos.Z <= 0 then
+                        if not (bypassSilentCheck and forVehicle and isInfFov) then
+                            continue
+                        end
+                        screenDist = 10000 + (aimWorldPos - origin).Magnitude
+                    else
+                        screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+                        if not isInfFov and screenDist > maxFovDist then
+                            -- Grant angular silhouette radius so aiming anywhere on a giant AC-130 or Submarine hull locks cleanly!
+                            local angPx = M.clamp((boundRadius / M.max(pos.Z, 1)) * vpMin * 0.65, 0, 75)
+                            local effDist = M.max(0, screenDist - angPx)
+                            if effDist > maxFovDist then
+                                continue
+                            end
+                            screenDist = effDist
+                        end
+                    end
+
+                    local okVis, hitPart = resolveVehicleTargetVisibility(origin, aimPart, vModel)
+                    if not okVis and (fallbackOrigin - origin).Magnitude > 0.5 then
+                        okVis, hitPart = resolveVehicleTargetVisibility(fallbackOrigin, aimPart, vModel)
+                    end
+                    if not okVis or not hitPart then continue end
+
+                    local worldDist = (hitPart.Position - origin).Magnitude
+                    local score = isInfFov and worldDist or screenDist
+                    -- High-altitude AC-130 / Aircraft / Submarine engagement range up to 9,000 studs
+                    if inVehicle and worldDist > 9000 then
+                        score = score + 100000 + worldDist
+                    end
+                    -- Special priority for AC-130 Gunships ("especially or only AC-130")
+                    if isAC130 then
+                        score = score * 0.30
+                    end
+
+                    if score < cScore then
+                        cPart = hitPart
+                        cScore = score
+                        cChar = nil
+                        cPlr = nil
+                        cMode = "VEHICLE"
+                        cVeh = vModel
+                        cPierceWin = false
+                    end
+                end
+            end
         end
     end
 
@@ -4661,6 +5194,7 @@ local VehicleAimState = {
     smoothedAimPos = nil,
     smoothedVel = Vector3.zero,
     lastTargetPlr = nil,
+    lastTargetKey = nil,
     targetPart = nil,
     targetEntry = nil,
     targetMode = nil,
@@ -4918,6 +5452,7 @@ local function updateVehicleAimState(dt)
         VehicleAimState.smoothedAimPos = nil
         VehicleAimState.smoothedVel = Vector3.zero
         VehicleAimState.lastTargetPlr = nil
+        VehicleAimState.lastTargetKey = nil
         VehicleAimState.targetPart = nil
         VehicleAimState.targetMode = nil
         VehicleAimState.targetVeh = nil
@@ -4959,10 +5494,10 @@ local function updateVehicleAimState(dt)
         resetTurretAimState()
         return
     end
-    local entry = cPlr and PlayerCache[cPlr] or nil
+    local entry = (cPlr and PlayerCache[cPlr]) or (cVeh and VehicleTargetCache[cVeh]) or nil
     local frameDt = M.clamp(tonumber(dt) or lastCombatDt or (1 / 60), 0.001, 0.1)
 
-    -- High-precision velocity filter (instant on target switch, crisp tracking on moving jets/helis/tanks/ships)
+    -- High-precision velocity filter (works identically for Players, Circling AC-130s, Jets, Helis & Submarines!)
     local targetPos = cPart.Position
     local rawVel = getPredictedPartPos(cPart, entry, 1) - targetPos
     if cMode == "VEHICLE" and cPart:IsA("BasePart") then
@@ -4972,10 +5507,12 @@ local function updateVehicleAimState(dt)
         end
     end
 
-    local sameTarget = (VehicleAimState.lastTargetPlr == cPlr)
+    local targetKey = cPlr or cVeh
+    local sameTarget = (targetKey ~= nil and VehicleAimState.lastTargetKey == targetKey)
     if not sameTarget then
         VehicleAimState.smoothedVel = rawVel
         VehicleAimState.lastTargetPlr = cPlr
+        VehicleAimState.lastTargetKey = targetKey
     else
         local velAlpha = 1 - math.exp(-18.0 * frameDt)
         VehicleAimState.smoothedVel = VehicleAimState.smoothedVel:Lerp(rawVel, velAlpha)
@@ -5097,7 +5634,11 @@ local function reaimCastEntry(item, dt)
         return false
     end
     local entry = item.entry
-    if item.mode ~= "VEHICLE" and entry and entry.hum and entry.hum.Health <= 0 then
+    if item.mode == "VEHICLE" then
+        if item.veh and not isTargetVehicleAlive(item.veh) then
+            return false
+        end
+    elseif entry and entry.hum and entry.hum.Health <= 0 then
         return false
     end
 
@@ -5227,6 +5768,55 @@ local function startHomingAndVelocityLoops()
                 end
             end
         end
+        -- Track observed velocity & centripetal acceleration for circling AC-130s, Aircraft & Submarines
+        if Env.sneeky_ac130_only or Env.sneeky_lock_aircraft or Env.sneeky_lock_submarines then
+            local vehList = FallbackTrackedAirSub
+            for i = 1, #vehList do
+                local rec = vehList[i]
+                local vModel = rec and rec.model
+                if vModel and vModel.Parent and isTargetVehicleAlive(vModel) then
+                    local vEntry = VehicleTargetCache[vModel]
+                    if not vEntry then
+                        vEntry = {cat = rec.cat}
+                        VehicleTargetCache[vModel] = vEntry
+                    end
+                    local trackPart = (vEntry.aimPart and vEntry.aimPart.Parent) and vEntry.aimPart or vModel.PrimaryPart
+                    local posNow = nil
+                    if trackPart then
+                        posNow = trackPart.Position
+                    else
+                        local okP, cf = pcall(vModel.GetPivot, vModel)
+                        if okP and cf then posNow = cf.Position end
+                    end
+                    if posNow then
+                        local prev = vEntry.lastTrackPos
+                        if prev and dt and dt > 0.0001 and dt < 0.25 then
+                            local rawVel = (posNow - prev) / dt
+                            if rawVel.Magnitude < 2500 then
+                                local prevVel = vEntry.obsVel
+                                if prevVel then
+                                    local newVel = prevVel:Lerp(rawVel, 0.65)
+                                    local rawAcc = (newVel - prevVel) / dt
+                                    if rawAcc.Magnitude < 600 then
+                                        vEntry.obsAccel = vEntry.obsAccel and vEntry.obsAccel:Lerp(rawAcc, 0.35) or rawAcc
+                                    else
+                                        vEntry.obsAccel = Vector3.zero
+                                    end
+                                    vEntry.obsVel = newVel
+                                else
+                                    vEntry.obsVel = rawVel
+                                    vEntry.obsAccel = Vector3.zero
+                                end
+                            else
+                                vEntry.obsVel = nil
+                                vEntry.obsAccel = nil
+                            end
+                        end
+                        vEntry.lastTrackPos = posNow
+                    end
+                end
+            end
+        end
         stepAllHomingCasts(dt)
     end))
 end
@@ -5271,7 +5861,7 @@ local function isLocalShotOrigin(origin)
         for _, tm in ipairs(getLocalTycoonTurrets(false)) do
             if tm and tm.Parent then
                 local okP, tCF = pcall(tm.GetPivot, tm)
-                if okP and tCF and (origin - tCF.Position).Magnitude <= 120 then
+                if okP and tCF and (origin - tCF.Position).Magnitude <= 180 then
                     nearLocal = true
                     break
                 end
@@ -5345,13 +5935,25 @@ local function enableLegacyRocketMetamethodHook()
         if not refs or not refs.active or refs.purchaseOpen then
             return oldNc(self, ...)
         end
-        -- No Fall Damage remote guard (always safe, never touches Marketplace/GamePass remotes)
-        if (method == "FireServer" or method == "InvokeServer") and refs.noFallDamage then
+        if method == "FireServer" or method == "InvokeServer" then
             local rName = getSafeInstName(self)
-            if rName then
+            -- No Fall Damage remote guard (always safe, never touches Marketplace/GamePass remotes)
+            if refs.noFallDamage and rName then
                 local rl = rName:lower()
                 if rl:find("fall", 1, true) and (rl:find("dmg", 1, true) or rl:find("damage", 1, true) or rl:find("hurt", 1, true)) then
                     return nil
+                end
+            end
+            -- Log combat/turret/CRAM remotes for Dump + sanitize any patched Settings tables so server sees stock values!
+            local nArgs = select("#", ...)
+            if nArgs > 0 and nArgs <= 12 then
+                local args = {...}
+                if rName and GunMods.logRemoteCall then
+                    pcall(GunMods.logRemoteCall, rName, method, args, nArgs)
+                end
+                if GunMods.sanitizeRemoteArgs and GunMods.sanitizeRemoteArgs(args, nArgs) then
+                    if setnamecallmethod then setnamecallmethod(method) end
+                    return oldNc(self, table.unpack(args, 1, nArgs))
                 end
             end
         end
@@ -5706,23 +6308,26 @@ local function setupWarTycoonBulletHook()
         GunMods.Stats.acCalls += 1
 
         local myVehNow = getLocalVehicleAndSeat()
+        local matchedTurret = nil
         local isVehicleOrTurretShot = (myVehNow ~= nil)
         if not isVehicleOrTurretShot then
             for _, tm in ipairs(getLocalTycoonTurrets(false)) do
                 if tm and tm.Parent then
                     local okP, tCF = pcall(tm.GetPivot, tm)
-                    if okP and tCF and (origin - tCF.Position).Magnitude <= 120 then
+                    if okP and tCF and (origin - tCF.Position).Magnitude <= 180 then
                         isVehicleOrTurretShot = true
+                        matchedTurret = tm
                         break
                     end
                 end
             end
         end
+        local activeVehOrCram = myVehNow or matchedTurret
         local origCastSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
             or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
             or nil
         local validCastSpeed = (isVehicleOrTurretShot and GunMods.resolveSafeCastSpeed)
-            and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
+            and GunMods.resolveSafeCastSpeed(activeVehOrCram, origCastSpeed)
             or nil
 
         -- Live-calibrate AI Auto-Aim with the EXACT speed & gravity of the currently firing Tank/Heli/Plane/Ship/Sub weapon!
@@ -5742,7 +6347,7 @@ local function setupWarTycoonBulletHook()
                 if not c.CanQuery then
                     pcall(function() c.CanQuery = true end)
                 end
-                local entry = cPlr and PlayerCache[cPlr] or nil
+                local entry = (cPlr and PlayerCache[cPlr]) or (cVeh and VehicleTargetCache[cVeh]) or nil
                 local aimPoint = c.Position
                 local distToTarget = (aimPoint - origin).Magnitude
                 local safeDt = M.clamp(lastCombatDt or (1 / 60), 0.008, 0.05)
@@ -5751,14 +6356,15 @@ local function setupWarTycoonBulletHook()
                 local shotSpeed = stepDist / safeDt
 
                 if isVehicleOrTurretShot then
-                    -- Tank / Heli / Plane / Ship / Submarine / Turret:
+                    -- Tank / Heli / Plane / Ship / Submarine / Turret / C-RAM:
                     -- Uses the EXACT same 100% accurate AI ballistic intercept solver as AI Auto-Aim!
                     shotSpeed = validCastSpeed or origCastSpeed or 2200
                     local accelVec = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
                         and castDataPacket.Acceleration or Vector3.zero
                     local _, mySeatNow = getLocalVehicleAndSeat()
                     local myVehVel = (mySeatNow and mySeatNow:IsA("BasePart")) and mySeatNow.AssemblyLinearVelocity or Vector3.zero
-                    local velHint = (VehicleAimState.lastTargetPlr == cPlr and VehicleAimState.smoothedVel.Magnitude > 0.1)
+                    local tKey = cPlr or cVeh
+                    local velHint = (tKey ~= nil and VehicleAimState.lastTargetKey == tKey and VehicleAimState.smoothedVel.Magnitude > 0.1)
                         and VehicleAimState.smoothedVel or nil
                     aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, accelVec, myVehVel, velHint)
                 end
@@ -5769,23 +6375,12 @@ local function setupWarTycoonBulletHook()
 
                 local useWallbang = (Env.sneeky_wallbang == true)
                 local useWindowPierce = (not useWallbang) and (cMode == "HEAD") and (cPierceWin == true)
-                local useVehicleHit = (not useWallbang) and (cMode == "VEHICLE")
+                local useVehicleHit = (cMode == "VEHICLE")
                 local useWhitelist = (useWallbang or useWindowPierce or useVehicleHit)
 
                 local targetParams, pierceFn = nil, nil
-                if useWallbang or useWindowPierce then
-                    -- Wallbang ON or penetrable window: headshot straight into exact Head part at ANY range
-                    targetParams = RaycastParams.new()
-                    targetParams.FilterType = Enum.RaycastFilterType.Include
-                    targetParams.FilterDescendantsInstances = {c}
-                    targetParams.IgnoreWater = true
-                    targetParams.RespectCanCollide = false
-                    pierceFn = function(_, rayResult)
-                        local hitInst = rayResult and rayResult.Instance
-                        return not (hitInst and hitInst == c)
-                    end
-                elseif useVehicleHit then
-                    -- Enclosed vehicle/plane/heli (Wallbang OFF): hit the vehicle armor first
+                if useVehicleHit then
+                    -- Submarine / Aircraft / AC-130 / Armored Vehicle: hit the vehicle hull/hitbox cleanly (through water/walls if Wallbang ON)
                     targetParams = RaycastParams.new()
                     targetParams.FilterType = Enum.RaycastFilterType.Include
                     targetParams.FilterDescendantsInstances = {cVeh or c}
@@ -5797,6 +6392,17 @@ local function setupWarTycoonBulletHook()
                         if isWindowOrPassPart(hitInst, true) then return true end
                         if cChar and hitInst:IsDescendantOf(cChar) then return true end
                         return false
+                    end
+                elseif useWallbang or useWindowPierce then
+                    -- Wallbang ON or penetrable window: headshot straight into exact Head part at ANY range
+                    targetParams = RaycastParams.new()
+                    targetParams.FilterType = Enum.RaycastFilterType.Include
+                    targetParams.FilterDescendantsInstances = {c}
+                    targetParams.IgnoreWater = true
+                    targetParams.RespectCanCollide = false
+                    pierceFn = function(_, rayResult)
+                        local hitInst = rayResult and rayResult.Instance
+                        return not (hitInst and hitInst == c)
                     end
                 end
 
@@ -5847,6 +6453,7 @@ local function setupWarTycoonBulletHook()
                             ActiveHomingCasts[#ActiveHomingCasts + 1] = {
                                 cast = castObj,
                                 target = c,
+                                veh = cVeh,
                                 entry = entry,
                                 mode = cMode,
                                 origin = origin,
@@ -6148,6 +6755,7 @@ do
     local KILLCAM_OUTLINE = Color3.fromRGB(255, 220, 220)
 
     local CATEGORY_COLORS = {
+        AC130      = {fill = Color3.fromRGB(255, 90, 20),   outline = Color3.fromRGB(255, 245, 140)},
         Submarine  = {fill = Color3.fromRGB(70, 145, 255),  outline = Color3.fromRGB(165, 220, 255)},
         Ship       = {fill = Color3.fromRGB(45, 210, 235),  outline = Color3.fromRGB(180, 250, 255)},
         Plane      = {fill = Color3.fromRGB(255, 165, 45),  outline = Color3.fromRGB(255, 230, 160)},
@@ -6159,10 +6767,11 @@ do
 
     local function classifyVehicleFolder(folderName)
         local nl = tostring(folderName or ""):lower()
+        if nl:find("gunship", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true) then return "AC130" end
         if nl:find("sub", 1, true) then return "Submarine" end
         if nl:find("boat", 1, true) or nl:find("ship", 1, true) or nl:find("naval", 1, true) then return "Ship" end
         if nl:find("plane", 1, true) or nl:find("jet", 1, true) or nl:find("aircraft", 1, true) then return "Plane" end
-        if nl:find("heli", 1, true) or nl:find("gunship", 1, true) or nl:find("drone", 1, true) then return "Helicopter" end
+        if nl:find("heli", 1, true) or nl:find("drone", 1, true) then return "Helicopter" end
         if nl:find("tank", 1, true) then return "Tank" end
         if nl:find("veh", 1, true) or nl:find("hover", 1, true) then return "Vehicle" end
         return "Other"
@@ -6225,6 +6834,7 @@ do
 
     local function refineVehicleCategory(model, folderCat)
         local ml = model.Name:lower()
+        if isAC130Model(model) then return "AC130" end
         if ml:find("sub", 1, true) or ml:find("u-boat", 1, true) or ml:find("typhoon", 1, true) then return "Submarine" end
         if folderCat and folderCat ~= "Other" then return folderCat end
         if ml:find("heli", 1, true) or ml:find("apache", 1, true) or ml:find("chinook", 1, true) or ml:find("viper", 1, true) or ml:find("hind", 1, true) then return "Helicopter" end
@@ -8554,7 +9164,7 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🤖 AI Auto-Aim (Tanks / Helis / Planes / Ships / Subs)",
+        "🤖 AI Auto-Aim (Tanks / Helis / Planes / Ships / Subs / C-RAM)",
         "100% Ballistic Intercept · Works alone AND synced with Silent Aim",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
@@ -8566,6 +9176,42 @@ local function buildPlainHubUI(onRefresh, onKill)
         end,
         "Main",
         250
+    )
+
+    addToggleCard(
+        Pages["Main"],
+        8,
+        "✈️ Lock Aircraft & AC-130 (Planes / Helis / Jets / Drones)",
+        "Silent Aim + Auto-Aim lock enemy Aircraft & prioritize AC-130 Gunships",
+        "sneeky_lock_aircraft",
+        function() return Env.sneeky_lock_aircraft end,
+        function(v) Env.sneeky_lock_aircraft = v end,
+        "Main",
+        295
+    )
+
+    addToggleCard(
+        Pages["Main"],
+        9,
+        "🚤 Lock Submarines (Hull / Tower / Underwater)",
+        "Silent Aim + Auto-Aim lock enemy Submarines even underwater or unmanned",
+        "sneeky_lock_submarines",
+        function() return Env.sneeky_lock_submarines end,
+        function(v) Env.sneeky_lock_submarines = v end,
+        "Main",
+        340
+    )
+
+    addToggleCard(
+        Pages["Main"],
+        10,
+        "🎯 AC-130 Only Mode (Exclusive AC-130 Lock)",
+        "ON: Locks ONLY enemy AC-130 Gunships · OFF: Players + Air + Subs (AC-130 priority)",
+        "sneeky_ac130_only",
+        function() return Env.sneeky_ac130_only end,
+        function(v) Env.sneeky_ac130_only = v end,
+        "Main",
+        385
     )
 
     -- Esp Tab (Player ESP + Kill-Cam Full-Vehicle Highlight ESP)
@@ -8651,21 +9297,249 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end)
 
-    -- Vehicles Tab (Clean: Fire Rate, Bullet Speed, Revert & Live Dump)
+    -- Vehicles Tab (Clean: Fire Rate, Bullet Speed, C-RAM Support, Revert & Bulletproof Dump)
     do
         local G = Pages["Vehicles"]
         addStatusCard(
             G,
             1,
-            "🚜 Vehicle, Tank, Heli, Ship, Sub & Minigun Mods",
-            "Consistent Fire Rate · Bullet Speed · AI Predictive Turret Auto-Aim",
+            "🚜 Vehicles, Tanks, Helis, Planes, Ships, Subs & C-RAM",
+            "Server-Valid Fire Rate · Bullet Speed (1.18x) · AI Ballistic Auto-Aim",
             Theme.CyberCyan
         )
 
+        local function bindTap(btn, cb)
+            local lastTap = 0
+            local function fire()
+                local now = M.clock()
+                if (now - lastTap) < 0.22 then return end
+                lastTap = now
+                cb()
+            end
+            btn.Activated:Connect(fire)
+            btn.MouseButton1Click:Connect(fire)
+        end
+
+        -- Full-Screen High-ZIndex Dump Modal parented to UI.GUI (NEVER clipped or blocked on Mobile/PC!)
+        local DumpModal = UILib.new("Frame", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(6, 4, 12),
+            BackgroundTransparency = 0.22,
+            Visible = false,
+            Active = true,
+            ZIndex = 100,
+        }, UI.GUI)
+
+        local DumpCard = UILib.new("Frame", {
+            Size = UDim2.fromOffset(456, 316),
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            BackgroundColor3 = Theme.BgGlass,
+            BorderSizePixel = 0,
+            Active = true,
+            ZIndex = 101,
+        }, DumpModal)
+        UILib.corner(DumpCard, UDim.new(0, 11))
+        UILib.stroke(DumpCard, Theme.CyberCyan, 1.8)
+        UILib.new("UIScale", {Scale = UI.BaseWindowScale or 1}, DumpCard)
+
+        local DumpTitle = UILib.new("TextLabel", {
+            Size = UDim2.new(1, -240, 0, 24),
+            Position = UDim2.fromOffset(10, 7),
+            BackgroundTransparency = 1,
+            Text = "📋 Vehicle & C-RAM Dump v30",
+            TextColor3 = Theme.CyberCyan,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 102,
+        }, DumpCard)
+
+        local DumpOneLineBtn = UILib.new("TextButton", {
+            Size = UDim2.fromOffset(66, 24),
+            Position = UDim2.new(1, -228, 0, 7),
+            BackgroundColor3 = Color3.fromRGB(54, 28, 66),
+            Text = "📄 1-Line",
+            TextColor3 = Theme.SakuraSoft,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 102,
+        }, DumpCard)
+        UILib.corner(DumpOneLineBtn, UDim.new(0, 6))
+        UILib.stroke(DumpOneLineBtn, Theme.SakuraPink, 1)
+
+        local DumpCopyBtn = UILib.new("TextButton", {
+            Size = UDim2.fromOffset(66, 24),
+            Position = UDim2.new(1, -158, 0, 7),
+            BackgroundColor3 = Color3.fromRGB(36, 24, 54),
+            Text = "📋 Full",
+            TextColor3 = Theme.CyberCyan,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 102,
+        }, DumpCard)
+        UILib.corner(DumpCopyBtn, UDim.new(0, 6))
+        UILib.stroke(DumpCopyBtn, Theme.CyberCyan, 1)
+
+        local DumpSaveBtn = UILib.new("TextButton", {
+            Size = UDim2.fromOffset(50, 24),
+            Position = UDim2.new(1, -88, 0, 7),
+            BackgroundColor3 = Color3.fromRGB(28, 48, 56),
+            Text = "💾 File",
+            TextColor3 = Theme.Green,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 102,
+        }, DumpCard)
+        UILib.corner(DumpSaveBtn, UDim.new(0, 6))
+        UILib.stroke(DumpSaveBtn, Theme.Green, 1, 0.35)
+
+        local DumpCloseBtn = UILib.new("TextButton", {
+            Size = UDim2.fromOffset(26, 24),
+            Position = UDim2.new(1, -34, 0, 7),
+            BackgroundColor3 = Theme.Red,
+            Text = "X",
+            TextColor3 = Theme.Text,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            ZIndex = 102,
+        }, DumpCard)
+        UILib.corner(DumpCloseBtn, UDim.new(0, 6))
+
+        local DumpScroll = UILib.new("ScrollingFrame", {
+            Size = UDim2.new(1, -16, 1, -44),
+            Position = UDim2.fromOffset(8, 36),
+            BackgroundColor3 = Color3.fromRGB(12, 9, 20),
+            BorderSizePixel = 0,
+            ScrollBarThickness = 4,
+            ScrollBarImageColor3 = Theme.SakuraPink,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            CanvasSize = UDim2.new(),
+            ZIndex = 102,
+        }, DumpCard)
+        UILib.corner(DumpScroll, UDim.new(0, 6))
+        UILib.stroke(DumpScroll, Theme.Stroke, 1)
+
+        local DumpBox = UILib.new("TextBox", {
+            Size = UDim2.new(1, -10, 0, 240),
+            Position = UDim2.fromOffset(5, 5),
+            BackgroundTransparency = 1,
+            Text = "",
+            TextColor3 = Theme.Text,
+            Font = Enum.Font.Code,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            TextWrapped = true,
+            MultiLine = true,
+            TextEditable = true,
+            ClearTextOnFocus = false,
+            AutomaticSize = Enum.AutomaticSize.Y,
+            ZIndex = 103,
+        }, DumpScroll)
+
+        local lastDumpText, lastCompactText, showingOneLine = "", "", false
+        DumpBox.FocusLost:Connect(function()
+            local expected = showingOneLine and lastCompactText or lastDumpText
+            if expected ~= "" and DumpBox.Text ~= expected then
+                DumpBox.Text = expected
+            end
+        end)
+
+        bindTap(DumpOneLineBtn, function()
+            Core.playMeowSFX()
+            showingOneLine = true
+            local srcTxt = (lastCompactText ~= "") and lastCompactText or lastDumpText
+            local okC, verC = GunMods.tryCopyToClipboard(srcTxt, true)
+            DumpBox.Text = srcTxt
+            DumpOneLineBtn.Text = okC and (verC and "✅ Verified" or "✅ Copied") or "⚠️ Select"
+            DumpTitle.Text = okC and "✅ 1-Line Copied! Paste in chat." or "Tap text -> Select All -> Copy"
+            task.delay(1.4, function()
+                if DumpOneLineBtn and DumpOneLineBtn.Parent then DumpOneLineBtn.Text = "📄 1-Line" end
+            end)
+        end)
+        bindTap(DumpCopyBtn, function()
+            Core.playMeowSFX()
+            showingOneLine = false
+            local okC, verC, usedOne = GunMods.tryCopyToClipboard(lastDumpText, false)
+            DumpBox.Text = lastDumpText
+            DumpCopyBtn.Text = okC and (verC and "✅ Verified" or "✅ Copied") or "⚠️ Select"
+            if okC then
+                DumpTitle.Text = usedOne and "✅ Copied (1-Line Safe)!" or "✅ Full Dump Copied!"
+            else
+                DumpTitle.Text = "Tap text -> Select All -> Copy"
+            end
+            task.delay(1.4, function()
+                if DumpCopyBtn and DumpCopyBtn.Parent then DumpCopyBtn.Text = "📋 Full" end
+            end)
+        end)
+        bindTap(DumpSaveBtn, function()
+            Core.playMeowSFX()
+            local saved = false
+            if type(writefile) == "function" then
+                saved = pcall(writefile, "yui_wt_dump.txt", lastDumpText)
+            end
+            DumpSaveBtn.Text = saved and "✅ Saved" or "❌ N/A"
+            DumpTitle.Text = saved and "💾 Saved workspace/yui_wt_dump.txt!" or "⚠️ writefile unavailable"
+            task.delay(1.4, function()
+                if DumpSaveBtn and DumpSaveBtn.Parent then DumpSaveBtn.Text = "💾 File" end
+            end)
+        end)
+        bindTap(DumpCloseBtn, function()
+            Core.playMeowSFX()
+            DumpModal.Visible = false
+        end)
+
+        local DumpBtn = UILib.new("TextButton", {
+            Size = UDim2.new(1, -6, 0, 30),
+            BackgroundColor3 = Color3.fromRGB(36, 24, 54),
+            Text = "📋 Open Live Vehicle / C-RAM / Remote Dump",
+            TextColor3 = Theme.CyberCyan,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            LayoutOrder = 2,
+            ZIndex = 6,
+        }, G)
+        UILib.corner(DumpBtn, UDim.new(0, 7))
+        UILib.stroke(DumpBtn, Theme.CyberCyan, 1)
+        UILib.attachPressSpring(DumpBtn)
+        bindTap(DumpBtn, function()
+            Core.playMeowSFX()
+            showingOneLine = false
+            DumpTitle.Text = "⏳ Scanning Vehicle, C-RAM & Remotes..."
+            DumpBox.Text = "Scanning current vehicle, C-RAM & recent combat remotes..."
+            DumpScroll.CanvasPosition = Vector2.new(0, 0)
+            DumpModal.Visible = true
+            task.spawn(function()
+                local okD, dumpTxt, compactTxt, copied, verified, usedOne, saved = pcall(GunMods.buildDiagnosticDump)
+                if not (DumpBox and DumpBox.Parent) then return end
+                if okD and type(dumpTxt) == "string" then
+                    lastDumpText = dumpTxt
+                    lastCompactText = compactTxt or dumpTxt
+                    DumpBox.Text = dumpTxt
+                    DumpScroll.CanvasPosition = Vector2.new(0, 0)
+                    if copied then
+                        DumpTitle.Text = usedOne and "✅ Copied (1-Line Safe)! Paste now"
+                            or (verified and "✅ Verified Copied! Paste now" or "✅ Copied! (Or tap text to copy)")
+                    elseif saved then
+                        DumpTitle.Text = "💾 Saved yui_wt_dump.txt · Tap text to copy"
+                    else
+                        DumpTitle.Text = "Tap text -> Select All -> Copy (or 📄 1-Line)"
+                    end
+                else
+                    lastDumpText = "Dump Error: " .. tostring(dumpTxt)
+                    lastCompactText = lastDumpText
+                    DumpBox.Text = lastDumpText
+                    DumpTitle.Text = "⚠️ Dump Error"
+                end
+            end)
+        end)
+
         addToggleCard(
-            G, 2,
-            "🔥 Vehicle Fire Rate (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
-            "Consistent real-damage RPM boost on ALL vehicles, tanks & miniguns",
+            G, 3,
+            "🔥 Vehicle & C-RAM Fire Rate (All Vehicles / Turrets)",
+            "Real-damage boost (1.12x cannons/MGs, 1.18x C-RAM) · Stock cooldown kept",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -8677,7 +9551,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addInputCard(
             G, 4,
             "⚡ Fire Rate Value (0 - inf)",
-            "Client-only max real dmg: up to 600 RPM (MGs) / 1.20x stock (cannons)",
+            "Auto-capped inside War Tycoon real-damage window (1.12x / 1.18x C-RAM)",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -8695,8 +9569,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 5,
-            "🚀 Bullet Speed (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
-            "Accelerates shells, bullets, rockets & missiles via ActiveCast (instant revert)",
+            "🚀 Vehicle & C-RAM Bullet Speed (All Vehicles / Turrets)",
+            "Accelerates shells, C-RAM, bullets & rockets (1.18x real dmg + 50% less drop)",
             "GunBulletSpeedEnabled",
             function() return Config.GunBulletSpeedEnabled end,
             function(v)
@@ -8708,7 +9582,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addInputCard(
             G, 6,
             "💨 Bullet Speed Value (0 - inf)",
-            "Client-only max real dmg: up to 1.15x stock speed (avoids 0-dmg server reject)",
+            "Server-valid max real dmg: up to 1.18x stock speed (1.12x rockets)",
             "GunBulletSpeedValue",
             function() return formatFovValue(Config.GunBulletSpeedValue) end,
             "5000 or inf",
@@ -8727,7 +9601,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         local RevertBtn = UILib.new("TextButton", {
             Size = UDim2.new(1, -6, 0, 28),
             BackgroundColor3 = Color3.fromRGB(72, 24, 46),
-            Text = "↩️ Revert All Vehicle Mods to Stock Now",
+            Text = "↩️ Revert All Vehicle & C-RAM Mods to Stock",
             TextColor3 = Theme.SakuraSoft,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
@@ -8737,7 +9611,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         UILib.corner(RevertBtn, UDim.new(0, 7))
         UILib.stroke(RevertBtn, Theme.SakuraPink, 1)
         UILib.attachPressSpring(RevertBtn)
-        RevertBtn.MouseButton1Click:Connect(function()
+        bindTap(RevertBtn, function()
             Core.playMeowSFX()
             Config.GunFireRateEnabled = false
             Config.GunBulletSpeedEnabled = false
@@ -8745,210 +9619,12 @@ local function buildPlainHubUI(onRefresh, onKill)
                 notifySync(k)
             end
             task.spawn(GunMods.restoreAll)
-            RevertBtn.Text = "✅ All Vehicle Stats Restored!"
+            RevertBtn.Text = "✅ All Vehicle & C-RAM Stats Restored!"
             task.delay(1.2, function()
                 if RevertBtn and RevertBtn.Parent then
-                    RevertBtn.Text = "↩️ Revert All Vehicle Mods to Stock Now"
+                    RevertBtn.Text = "↩️ Revert All Vehicle & C-RAM Mods to Stock"
                 end
             end)
-        end)
-
-        -- In-Hub Selectable Dump Modal (guaranteed copy on Arceus X / Android / PC!)
-        local DumpModal = UILib.new("Frame", {
-            Size = UDim2.new(1, 0, 1, 0),
-            BackgroundColor3 = Color3.fromRGB(9, 7, 15),
-            BackgroundTransparency = 0.04,
-            Visible = false,
-            Active = true,
-            ZIndex = 55,
-        }, UI.Main)
-        UILib.corner(DumpModal, UDim.new(0, 12))
-
-        local DumpCard = UILib.new("Frame", {
-            Size = UDim2.new(1, -24, 1, -24),
-            Position = UDim2.fromOffset(12, 12),
-            BackgroundColor3 = Theme.BgGlass,
-            BorderSizePixel = 0,
-            ZIndex = 56,
-        }, DumpModal)
-        UILib.corner(DumpCard, UDim.new(0, 10))
-        UILib.stroke(DumpCard, Theme.CyberCyan, 1.5)
-
-        local DumpTitle = UILib.new("TextLabel", {
-            Size = UDim2.new(1, -238, 0, 24),
-            Position = UDim2.fromOffset(10, 6),
-            BackgroundTransparency = 1,
-            Text = "📋 Vehicle Dump",
-            TextColor3 = Theme.CyberCyan,
-            Font = Enum.Font.GothamBold,
-            TextSize = 9,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-            ZIndex = 57,
-        }, DumpCard)
-
-        local DumpOneLineBtn = UILib.new("TextButton", {
-            Size = UDim2.fromOffset(66, 22),
-            Position = UDim2.new(1, -226, 0, 7),
-            BackgroundColor3 = Color3.fromRGB(54, 28, 66),
-            Text = "📄 1-Line",
-            TextColor3 = Theme.SakuraSoft,
-            Font = Enum.Font.GothamBold,
-            TextSize = 8,
-            ZIndex = 57,
-        }, DumpCard)
-        UILib.corner(DumpOneLineBtn, UDim.new(0, 6))
-        UILib.stroke(DumpOneLineBtn, Theme.SakuraPink, 1)
-
-        local DumpCopyBtn = UILib.new("TextButton", {
-            Size = UDim2.fromOffset(66, 22),
-            Position = UDim2.new(1, -156, 0, 7),
-            BackgroundColor3 = Color3.fromRGB(36, 24, 54),
-            Text = "📋 Full",
-            TextColor3 = Theme.CyberCyan,
-            Font = Enum.Font.GothamBold,
-            TextSize = 8,
-            ZIndex = 57,
-        }, DumpCard)
-        UILib.corner(DumpCopyBtn, UDim.new(0, 6))
-        UILib.stroke(DumpCopyBtn, Theme.CyberCyan, 1)
-
-        local DumpSaveBtn = UILib.new("TextButton", {
-            Size = UDim2.fromOffset(50, 22),
-            Position = UDim2.new(1, -86, 0, 7),
-            BackgroundColor3 = Color3.fromRGB(28, 48, 56),
-            Text = "💾 File",
-            TextColor3 = Theme.Green,
-            Font = Enum.Font.GothamBold,
-            TextSize = 8,
-            ZIndex = 57,
-        }, DumpCard)
-        UILib.corner(DumpSaveBtn, UDim.new(0, 6))
-        UILib.stroke(DumpSaveBtn, Theme.Green, 1, 0.35)
-
-        local DumpCloseBtn = UILib.new("TextButton", {
-            Size = UDim2.fromOffset(26, 22),
-            Position = UDim2.new(1, -32, 0, 7),
-            BackgroundColor3 = Theme.Red,
-            Text = "X",
-            TextColor3 = Theme.Text,
-            Font = Enum.Font.GothamBold,
-            TextSize = 10,
-            ZIndex = 57,
-        }, DumpCard)
-        UILib.corner(DumpCloseBtn, UDim.new(0, 6))
-
-        local DumpScroll = UILib.new("ScrollingFrame", {
-            Size = UDim2.new(1, -16, 1, -42),
-            Position = UDim2.fromOffset(8, 34),
-            BackgroundColor3 = Color3.fromRGB(12, 9, 20),
-            BorderSizePixel = 0,
-            ScrollBarThickness = 4,
-            ScrollBarImageColor3 = Theme.SakuraPink,
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            CanvasSize = UDim2.new(),
-            ZIndex = 57,
-        }, DumpCard)
-        UILib.corner(DumpScroll, UDim.new(0, 6))
-        UILib.stroke(DumpScroll, Theme.Stroke, 1)
-
-        local DumpBox = UILib.new("TextBox", {
-            Size = UDim2.new(1, -10, 0, 240),
-            Position = UDim2.fromOffset(5, 5),
-            BackgroundTransparency = 1,
-            Text = "",
-            TextColor3 = Theme.Text,
-            Font = Enum.Font.Code,
-            TextSize = 9,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextYAlignment = Enum.TextYAlignment.Top,
-            TextWrapped = true,
-            MultiLine = true,
-            TextEditable = false,
-            ClearTextOnFocus = false,
-            AutomaticSize = Enum.AutomaticSize.Y,
-            ZIndex = 58,
-        }, DumpScroll)
-
-        local lastDumpText, lastCompactText = "", ""
-        DumpOneLineBtn.MouseButton1Click:Connect(function()
-            Core.playMeowSFX()
-            local srcTxt = (lastCompactText ~= "") and lastCompactText or lastDumpText
-            local okC, verC = GunMods.tryCopyToClipboard(srcTxt, true)
-            DumpBox.Text = srcTxt
-            DumpOneLineBtn.Text = okC and (verC and "✅ Verified" or "✅ Copied") or "⚠️ No Clip"
-            DumpTitle.Text = okC and "✅ 1-Line Dump Copied! Paste in chat." or "💾 Tap File or check F9 console"
-            task.delay(1.4, function()
-                if DumpOneLineBtn and DumpOneLineBtn.Parent then DumpOneLineBtn.Text = "📄 1-Line" end
-            end)
-        end)
-        DumpCopyBtn.MouseButton1Click:Connect(function()
-            Core.playMeowSFX()
-            local okC, verC, usedOne = GunMods.tryCopyToClipboard(lastDumpText, false)
-            DumpBox.Text = lastDumpText
-            DumpCopyBtn.Text = okC and (verC and "✅ Verified" or "✅ Copied") or "⚠️ Try 1-Line"
-            if okC then
-                DumpTitle.Text = usedOne and "✅ Copied (1-Line Safe Mode)!" or "✅ Full Dump Copied!"
-            else
-                DumpTitle.Text = "⚠️ Tap 1-Line or 💾 File (yui_wt_dump.txt)"
-            end
-            task.delay(1.4, function()
-                if DumpCopyBtn and DumpCopyBtn.Parent then DumpCopyBtn.Text = "📋 Full" end
-            end)
-        end)
-        DumpSaveBtn.MouseButton1Click:Connect(function()
-            Core.playMeowSFX()
-            local saved = false
-            if type(writefile) == "function" then
-                saved = pcall(writefile, "yui_wt_dump.txt", lastDumpText)
-            end
-            DumpSaveBtn.Text = saved and "✅ Saved" or "❌ N/A"
-            DumpTitle.Text = saved and "💾 Saved workspace/yui_wt_dump.txt!" or "⚠️ writefile unavailable"
-            task.delay(1.4, function()
-                if DumpSaveBtn and DumpSaveBtn.Parent then DumpSaveBtn.Text = "💾 File" end
-            end)
-        end)
-        DumpCloseBtn.MouseButton1Click:Connect(function()
-            Core.playMeowSFX()
-            DumpModal.Visible = false
-        end)
-
-        local DumpBtn = UILib.new("TextButton", {
-            Size = UDim2.new(1, -6, 0, 30),
-            BackgroundColor3 = Color3.fromRGB(36, 24, 54),
-            Text = "📋 Open & Copy Live Vehicle Dump (Full / 1-Line / File)",
-            TextColor3 = Theme.CyberCyan,
-            Font = Enum.Font.GothamBold,
-            TextSize = 10,
-            LayoutOrder = 9,
-            ZIndex = 4,
-        }, G)
-        UILib.corner(DumpBtn, UDim.new(0, 7))
-        UILib.stroke(DumpBtn, Theme.CyberCyan, 1)
-        UILib.attachPressSpring(DumpBtn)
-        DumpBtn.MouseButton1Click:Connect(function()
-            Core.playMeowSFX()
-            local okD, dumpTxt, compactTxt, copied, verified, usedOne, saved = pcall(GunMods.buildDiagnosticDump)
-            if okD and type(dumpTxt) == "string" then
-                lastDumpText = dumpTxt
-                lastCompactText = compactTxt or dumpTxt
-                DumpBox.Text = dumpTxt
-                DumpScroll.CanvasPosition = Vector2.new(0, 0)
-                if copied then
-                    DumpTitle.Text = usedOne and "✅ Copied (1-Line Safe)! Paste now"
-                        or (verified and "✅ Verified Copied! Paste now" or "✅ Copied! (Or tap 📄 1-Line)")
-                elseif saved then
-                    DumpTitle.Text = "💾 Saved yui_wt_dump.txt · Tap 📄 1-Line"
-                else
-                    DumpTitle.Text = "⚠️ Tap 📄 1-Line or check F9 console"
-                end
-            else
-                lastDumpText = "Dump Error: " .. tostring(dumpTxt)
-                lastCompactText = lastDumpText
-                DumpBox.Text = lastDumpText
-                DumpTitle.Text = "⚠️ Dump Error"
-            end
-            DumpModal.Visible = true
         end)
     end
 
