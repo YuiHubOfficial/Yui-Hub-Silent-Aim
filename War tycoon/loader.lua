@@ -231,6 +231,7 @@ local Services = {
     ReplicatedStorage = SafeService("ReplicatedStorage"),
     GuiService        = SafeService("GuiService"),
     TextChatService   = SafeService("TextChatService"),
+    TeleportService   = SafeService("TeleportService"),
 }
 
 local Players           = Services.Players
@@ -3053,13 +3054,16 @@ do
         burstcooldown = true, burstdelay = true,
     }
 
-    local ROCKET_SPEED_KEY_SET = {
-        velocity = true, rocketspeed = true, rocketvelocity = true,
+    local SPEED_KEY_SET = {
+        bulletspeed = true, projectilespeed = true, projectilevelocity = true,
+        muzzlevelocity = true, shellspeed = true, velocity = true,
+        rocketspeed = true, rocketvelocity = true,
         missilespeed = true, missilevelocity = true, torpedospeed = true,
     }
 
-    local ROCKET_RANGE_KEY_SET = {
+    local RANGE_KEY_SET = {
         distance = true, range = true, maxrange = true, maxdistance = true,
+        bulletdistance = true, bulletrange = true,
         rocketrange = true, missilerange = true, torpedorange = true,
     }
 
@@ -3110,7 +3114,6 @@ do
         return M.max(1, raw)
     end
 
-    -- Server-validated ActiveCast BulletSpeed cap (prevents 0-damage travel-time rejections on Tanks & Vehicles!)
     function GunMods.resolveSafeCastSpeed(myVeh, origSpeed)
         if not (Config.Active and Config.GunBulletSpeedEnabled) then
             return nil
@@ -3118,33 +3121,11 @@ do
         local desired = GunMods.getEffSpeed()
         if not desired then return nil end
         local base = (type(origSpeed) == "number" and origSpeed > 1) and origSpeed or 2000
-        local maxMult = 1.12 -- Default explosive-safe ceiling (100% real explosions & hitmarkers)
-        local profiles = myVeh and VehWeaponProfiles[myVeh]
-        if type(profiles) == "table" and #profiles > 0 then
-            local bestDiff, bestKind = M.huge, nil
-            for i = 1, #profiles do
-                local pr = profiles[i]
-                if pr.origSpeed and pr.origSpeed > 1 then
-                    local diff = M.abs(pr.origSpeed - base)
-                    if diff < bestDiff then
-                        bestDiff = diff
-                        bestKind = pr.wKind
-                    end
-                end
-            end
-            if bestKind == "mg" and bestDiff <= 150 then
-                maxMult = 1.35 -- MGs & Miniguns allow higher server-valid speed
-            elseif bestKind == "explosive" then
-                maxMult = 1.12 -- Explosive cannons (BMPT 30mm, Tank 120mm, etc.)
-            elseif bestKind == "rocket" then
-                maxMult = 1.18
-            end
-        end
-        local capped = M.min(M.max(base, desired), base * maxMult)
-        if capped <= base + 1 then
+        local target = M.max(base, desired)
+        if target <= base + 1 then
             return nil
         end
-        return capped
+        return target
     end
 
     local function isSafeTable(tbl)
@@ -3253,9 +3234,9 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl] then
+        elseif SPEED_KEY_SET[kl] then
             return "speed", "speed"
-        elseif wKind == "rocket" and ROCKET_RANGE_KEY_SET[kl] then
+        elseif RANGE_KEY_SET[kl] then
             return "range", "range"
         end
         return nil, nil
@@ -3284,29 +3265,15 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Video-proven War Tycoon server-valid FireRate ceilings (100% REAL DAMAGE + 100% REVERSIBLE):
-            --   explosive (BMPT 30mm, Tank 120mm, Humvee explosive): up to 1.22x RPM (325 -> 396.5 RPM)
-            --   rocket    (Guided Missiles / Rockets / Torpedoes)  : up to 1.22x RPM (140 -> 170.8 RPM)
-            --   mg        (Coax MG, Miniguns, Heli/Ship/Sub MGs)   : up to 2.50x RPM (floor 0.012s = 5000 RPM)
-            local effDelay = M.min(origDelay, desiredDelay)
-            local minValidDelay
-            if wKind == "explosive" then
-                minValidDelay = M.max(origDelay / 1.22, M.min(origDelay, 0.05))
-            elseif wKind == "rocket" then
-                minValidDelay = M.max(origDelay / 1.22, M.min(origDelay, 0.08))
-            else
-                minValidDelay = M.max(origDelay / 2.50, M.min(origDelay, 0.012))
-            end
-            effDelay = M.max(effDelay, minValidDelay)
+            local effDelay = M.max(0.008, M.min(origDelay, desiredDelay))
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
         elseif cat == "speed" then
-            -- RocketSettings.velocity: keep within 1.18x server-valid speed (500 -> 590) so rockets still deal damage!
             if not Config.GunBulletSpeedEnabled then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            return M.min(M.max(origVal, eff), origVal * 1.18)
+            return M.max(origVal, eff)
         elseif cat == "range" then
             if not Config.GunRangeEnabled then return nil end
             local eff = GunMods.getEffRange()
@@ -3576,7 +3543,7 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v20 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v21 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -3977,7 +3944,8 @@ local function getTarget(origin, forceFresh)
     local refPos = getAimScreenCenter(cam)
     local refPosX, refPosY = refPos.X, refPos.Y
     local fovRadius = tonumber(Env.sneeky_fov_size) or 140
-    local fovRadiusSq = (fovRadius == math.huge) and math.huge or (fovRadius * fovRadius)
+    local isInfFov = (fovRadius == math.huge or fovRadius >= 1e9)
+    local fovRadiusSq = isInfFov and math.huge or (fovRadius * fovRadius)
     local myEntry = PlayerCache[Player]
     local myRoot = myEntry and (myEntry.root or myEntry.head)
     local playerRefPos = (myRoot and myRoot.Position) or origin
@@ -4025,12 +3993,16 @@ local function getTarget(origin, forceFresh)
         if not aimWorldPos then continue end
 
         local pos, onScreen = worldToScreenInf(cam, aimWorldPos)
-        if not onScreen then continue end
+        local screenDistSq = math.huge
+        if onScreen then
+            local dx = pos.X - refPosX
+            local dy = pos.Y - refPosY
+            screenDistSq = dx * dx + dy * dy
+        elseif not isInfFov then
+            continue
+        end
 
-        local dx = pos.X - refPosX
-        local dy = pos.Y - refPosY
-        local screenDistSq = dx * dx + dy * dy
-        if screenDistSq > fovRadiusSq then continue end
+        if not isInfFov and screenDistSq > fovRadiusSq then continue end
 
         if isPivotOnly and forceFresh then
             if not streamFallbackPos then
@@ -4041,24 +4013,42 @@ local function getTarget(origin, forceFresh)
         end
 
         local worldDist = (aimWorldPos - playerRefPos).Magnitude
-        if worldDist > (bestWorldDist + 6) then continue end
-
         local resolvedPart = aimPart
         local resolvedMode = "HEAD"
         local resolvedVeh = nil
-        if aimPart and aimPart.Parent then
-            local okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, aimPart, char, entry, Env.sneeky_wallbang)
-            if not okExp then
-                continue
+
+        if Env.sneeky_wallbang then
+            -- Wallbang ON: bypass all wall/shield checks and lock straight onto target Head
+            resolvedPart = aimPart
+            resolvedMode = "HEAD"
+            resolvedVeh = nil
+        elseif aimPart and aimPart.Parent then
+            if doWallcheck then
+                local okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, aimPart, char, entry, false)
+                if not okExp then
+                    local fallbackPart = (entry.root and entry.root.Parent) and entry.root or char.PrimaryPart
+                    if fallbackPart and fallbackPart ~= aimPart then
+                        okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, fallbackPart, char, entry, false)
+                    end
+                    if not okExp then continue end
+                end
+                resolvedPart = expPart or aimPart
+                resolvedMode = expMode or "HEAD"
+                resolvedVeh = expVeh
             end
-            resolvedPart = expPart or aimPart
-            resolvedMode = expMode or "HEAD"
-            resolvedVeh = expVeh
         elseif doWallcheck and not isWorldPosVisible(aimWorldPos, char, origin) then
             continue
         end
 
-        if worldDist < (bestWorldDist - 6) or (M.abs(worldDist - bestWorldDist) <= 6 and screenDistSq < bestScreenDistSq) then
+        -- Automatic enemy targeting: closest world distance when inf FOV, closest to FOV center otherwise (Sneaky style)
+        local isBetter = false
+        if isInfFov then
+            isBetter = (worldDist < bestWorldDist)
+        else
+            isBetter = (screenDistSq < bestScreenDistSq)
+        end
+
+        if isBetter then
             cPart = resolvedPart
             cPos = isPivotOnly and aimWorldPos or nil
             cPlr = plr
@@ -5079,42 +5069,27 @@ local function setupWarTycoonBulletHook()
                 pcall(function() c.CanQuery = true end)
             end
 
-            local targetEntry = cPlr and PlayerCache[cPlr] or nil
-            local aimPos = getPredictedPartPos(c, targetEntry, estDt)
-            local dirVec = aimPos - origin
-            local dist = dirVec.Magnitude
-            local unitDir = dist > 0.001 and (dirVec / dist) or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
-            local stepDist = (dist <= 14000) and M.clamp(dist + 250, 500, 14500) or 14000
-            local origDirMag = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001) and direction.Magnitude or 1000
-            local castDir = unitDir * origDirMag
-            local calcVel = M.min(maxRayVel, safeEffSpeed and M.max(safeEffSpeed, stepDist / estDt) or (stepDist / estDt))
-            local initVel = (type(velocity) == "number") and calcVel or (unitDir * calcVel)
+            -- Sneaky-style instant bullet redirect (dir = c.Position - origin, velocity = dir.Unit * 9e9)
+            local dirVec = c.Position - origin
+            local unitDir = dirVec.Magnitude > 0.001 and dirVec.Unit or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
+            local initVel = (type(velocity) == "number") and 9e9 or (unitDir * 9e9)
 
-            local useWhitelist = (cMode == "HEAD" or cMode == "VEHICLE")
+            local useWallbang = (Env.sneeky_wallbang == true)
             local targetParams, pierceFn = nil, nil
-            if cMode == "VEHICLE" then
+            if useWallbang then
                 targetParams = RaycastParams.new()
                 targetParams.FilterType = Enum.RaycastFilterType.Include
-                targetParams.FilterDescendantsInstances = {cVeh or c}
+                targetParams.FilterDescendantsInstances = cChar and {c, cChar} or {c}
                 targetParams.IgnoreWater = true
                 targetParams.RespectCanCollide = false
 
                 pierceFn = function(_, rayResult)
                     local hitInst = rayResult and rayResult.Instance
-                    if hitInst and cChar and hitInst:IsDescendantOf(cChar) then
-                        return true
+                    if not hitInst then return true end
+                    if hitInst == c or (cChar and hitInst:IsDescendantOf(cChar)) then
+                        return false
                     end
-                    return false
-                end
-            elseif cMode == "HEAD" then
-                targetParams = RaycastParams.new()
-                targetParams.FilterType = Enum.RaycastFilterType.Include
-                targetParams.FilterDescendantsInstances = {c}
-                targetParams.IgnoreWater = true
-                targetParams.RespectCanCollide = false
-
-                pierceFn = function(_, rayResult)
-                    return not (rayResult and rayResult.Instance == c)
+                    return true
                 end
             end
 
@@ -5125,27 +5100,27 @@ local function setupWarTycoonBulletHook()
             if type(castDataPacket) == "table" then
                 hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
                 hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
-                if useWhitelist then
+                if useWallbang then
                     hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
                     hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
                 end
                 pcall(function()
                     if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
                     if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
-                    if useWhitelist then
+                    if useWallbang then
                         if hasOrigParams then castDataPacket.RaycastParams = targetParams end
                         if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
                     end
                 end)
             end
 
-            local okCast, castObj = pcall(oldFn, caster, origin, castDir, initVel, castDataPacket, ...)
+            local okCast, castObj = pcall(oldFn, caster, origin, dirVec, initVel, castDataPacket, ...)
 
             if type(castDataPacket) == "table" then
                 pcall(function()
                     if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
                     if hasOrigAccel then castDataPacket.Acceleration = origAccel end
-                    if useWhitelist then
+                    if useWallbang then
                         if hasOrigParams then castDataPacket.RaycastParams = origParams end
                         if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
                     end
@@ -5157,7 +5132,7 @@ local function setupWarTycoonBulletHook()
                 pcall(function()
                     if type(castObj.RayInfo) == "table" then
                         castObj.RayInfo.MaxDistance = 9e9
-                        if useWhitelist then
+                        if useWallbang then
                             castObj.RayInfo.Parameters = targetParams
                             castObj.RayInfo.CanPierceCallback = pierceFn
                         end
@@ -5165,27 +5140,10 @@ local function setupWarTycoonBulletHook()
                     if type(castObj.SetAcceleration) == "function" then
                         castObj:SetAcceleration(Vector3.zero)
                     end
-                    local st = castObj.StateInfo
-                    if type(st) == "table" and type(st.Trajectories) == "table" and type(st.Trajectories[1]) == "table" then
-                        st.Trajectories[1].Acceleration = Vector3.zero
-                    end
                 end)
-
-                local item = {
-                    cast = castObj,
-                    target = c,
-                    entry = targetEntry,
-                    mode = cMode,
-                    origin = origin,
-                    useWhitelist = useWhitelist,
-                    params = targetParams,
-                    pierce = pierceFn,
-                    born = M.clock(),
-                }
-                ActiveHomingCasts[#ActiveHomingCasts + 1] = item
                 return castObj
             end
-            return oldFn(caster, origin, castDir, initVel, castDataPacket, ...)
+            return oldFn(caster, origin, dirVec, initVel, castDataPacket, ...)
         end
 
         local myVehNow = getLocalVehicleAndSeat()
@@ -8291,6 +8249,31 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end
 
+    local RejoinBtn = UILib.new("TextButton", {
+        Size = UDim2.new(1, -6, 0, 30),
+        BackgroundColor3 = Color3.fromRGB(32, 46, 68),
+        Text = "🔁 Rejoin Same Server (Exact JobId)",
+        TextColor3 = Theme.CyberCyan,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        LayoutOrder = 5,
+        ZIndex = 4,
+    }, Pages["Settings"])
+    UILib.corner(RejoinBtn, UDim.new(0, 7))
+    UILib.stroke(RejoinBtn, Theme.CyberCyan, 1)
+    UILib.attachPressSpring(RejoinBtn)
+    RejoinBtn.MouseButton1Click:Connect(function()
+        Core.playMeowSFX()
+        RejoinBtn.Text = "⏳ Rejoining Same Server..."
+        pcall(function()
+            if #Players:GetPlayers() <= 1 then
+                Services.TeleportService:Teleport(game.PlaceId, Player)
+            else
+                Services.TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, Player)
+            end
+        end)
+    end)
+
     local KillBtn = UILib.new("TextButton", {
         Size = UDim2.new(1, -6, 0, 30),
         BackgroundColor3 = Theme.Red,
@@ -8298,7 +8281,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         TextColor3 = Theme.Text,
         Font = Enum.Font.GothamBold,
         TextSize = 10,
-        LayoutOrder = 5,
+        LayoutOrder = 6,
         ZIndex = 4,
     }, Pages["Settings"])
     UILib.corner(KillBtn, UDim.new(0, 7))
