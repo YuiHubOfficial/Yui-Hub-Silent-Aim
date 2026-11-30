@@ -134,9 +134,10 @@ if Env.sneeky_esp == nil then Env.sneeky_esp = true end
 if Env.sneeky_vehicle_esp == nil then Env.sneeky_vehicle_esp = true end
 if Env.sneeky_vehicle_esp_cat_colors == nil then Env.sneeky_vehicle_esp_cat_colors = false end
 if Env.sneeky_legacy_mm == nil then Env.sneeky_legacy_mm = true end
-if Env.sneeky_lock_aircraft == nil then Env.sneeky_lock_aircraft = true end
+Env.sneeky_lock_aircraft = nil
+Env.sneeky_ac130_only = nil
 if Env.sneeky_lock_submarines == nil then Env.sneeky_lock_submarines = true end
-if Env.sneeky_ac130_only == nil then Env.sneeky_ac130_only = false end
+if Env.sneeky_lock_ac130 == nil then Env.sneeky_lock_ac130 = true end
 
 local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
@@ -3951,8 +3952,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v31 ==="}
-        local compactParts = {"YUI_DUMP_v31"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v32 ==="}
+        local compactParts = {"YUI_DUMP_v32"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4025,6 +4026,12 @@ do
                     addLine("  Turret[" .. tostring(i) .. "]: " .. tm.Name)
                     dumpModelModules(tm, "CRAM", 4)
                 end
+            end
+        end)
+
+        pcall(function()
+            if type(GunMods.dumpSubAndAC130) == "function" then
+                GunMods.dumpSubAndAC130(addLine, compactParts)
             end
         end)
 
@@ -4526,51 +4533,73 @@ local function resolveTargetHitMode(origin, headPart, targetChar, entry)
 end
 
 local VehicleTargetCache = setmetatable({}, {__mode = "k"})
-local FallbackTrackedAirSub = {}
-local lastFallbackAirSubScan = -100
+local TrackedSubAndAC130 = {}
+local lastSubAC130Scan = -100
 
 local function isAC130Model(model)
     if not (model and model.Parent) then return false end
     local ml = model.Name:lower()
     local pl = (model.Parent and model.Parent.Name or ""):lower()
+    if ml:find("spawner", 1, true) or ml:find("pad", 1, true) or ml:find("button", 1, true)
+        or ml:find("screen", 1, true) or ml:find("console", 1, true) or ml:find("panel", 1, true)
+        or ml:find("room", 1, true) or ml:find("bunker", 1, true) then
+        return false
+    end
     return ml:find("ac-130", 1, true) ~= nil
         or ml:find("ac130", 1, true) ~= nil
         or ml:find("ac 130", 1, true) ~= nil
         or ml:find("gunship", 1, true) ~= nil
         or ml:find("spectre", 1, true) ~= nil
         or pl:find("gunship", 1, true) ~= nil
+        or pl:find("ac-130", 1, true) ~= nil
+        or pl:find("ac130", 1, true) ~= nil
 end
 
-local function classifyTargetableAirOrSub(model, hintCat)
+local function isSubmarineModel(model, hintCat)
+    if not (model and model.Parent) then return false end
+    local ml = model.Name:lower()
+    local pl = (model.Parent and model.Parent.Name or ""):lower()
+    if ml:find("spawner", 1, true) or ml:find("dock", 1, true) or ml:find("pad", 1, true)
+        or ml:find("button", 1, true) or ml:find("door", 1, true) or ml:find("hatch", 1, true)
+        or ml:find("console", 1, true) or ml:find("panel", 1, true) then
+        return false
+    end
+    return hintCat == "Submarine"
+        or pl:find("sub", 1, true) ~= nil
+        or ml:find("submarine", 1, true) ~= nil
+        or ml:find("u-boat", 1, true) ~= nil
+        or ml:find("uboat", 1, true) ~= nil
+        or ml:find("los angeles", 1, true) ~= nil
+        or ml:find("ohio", 1, true) ~= nil
+        or ml:find("typhoon", 1, true) ~= nil
+        or ml:find("akula", 1, true) ~= nil
+        or ml:find("virginia", 1, true) ~= nil
+        or ml:find("seawolf", 1, true) ~= nil
+        or ml:find("borei", 1, true) ~= nil
+        or ml:find("nautilus", 1, true) ~= nil
+        or ml:find("columbia", 1, true) ~= nil
+        or ml:find("astute", 1, true) ~= nil
+        or ml:find("kilo", 1, true) ~= nil
+        or ml:find("sub", 1, true) ~= nil
+end
+
+-- Strictly detects ONLY Submarines and AC-130 Gunships (remote/unmanned vehicles where the player is not inside).
+-- Regular planes, jets & helicopters are NOT added here because their pilots are already detected by the player loop.
+local function classifySubOrAC130(model, hintCat)
     if not (model and model.Parent and model:IsA("Model")) then return nil end
+    -- Never treat tycoon static buildings/props inside Tycoons/PurchasedObjects as live targets
+    local p = model.Parent
+    while p and p ~= workspace do
+        if p.Name == "PurchasedObjects" or p.Name == "Tycoons" or p.Name == "Tycoon" then
+            return nil
+        end
+        p = p.Parent
+    end
     if isAC130Model(model) then
         return "AC130"
     end
-    local ml = model.Name:lower()
-    local pl = (model.Parent and model.Parent.Name or ""):lower()
-    if hintCat == "Submarine" or pl:find("sub", 1, true) or ml:find("sub", 1, true)
-        or ml:find("u-boat", 1, true) or ml:find("typhoon", 1, true) or ml:find("akula", 1, true)
-        or ml:find("los angeles", 1, true) or ml:find("ohio", 1, true) or ml:find("virginia", 1, true) then
+    if isSubmarineModel(model, hintCat) then
         return "Submarine"
-    end
-    if hintCat == "Plane" or hintCat == "Helicopter" or hintCat == "AC130"
-        or pl:find("plane", 1, true) or pl:find("jet", 1, true) or pl:find("aircraft", 1, true)
-        or pl:find("heli", 1, true) or pl:find("drone", 1, true) or pl:find("bomber", 1, true)
-        or ml:find("heli", 1, true) or ml:find("apache", 1, true) or ml:find("viper", 1, true)
-        or ml:find("chinook", 1, true) or ml:find("hind", 1, true) or ml:find("blackhawk", 1, true)
-        or ml:find("littlebird", 1, true) or ml:find("huey", 1, true) or ml:find("cheyenne", 1, true)
-        or ml:find("osprey", 1, true) or ml:find("comanche", 1, true) or ml:find("havoc", 1, true)
-        or ml:find("mi-", 1, true) or ml:find("ka-", 1, true) or ml:find("ah-", 1, true)
-        or ml:find("uh-", 1, true) or ml:find("ch-", 1, true) or ml:find("v-22", 1, true)
-        or ml:find("jet", 1, true) or ml:find("plane", 1, true) or ml:find("f-14", 1, true)
-        or ml:find("f-15", 1, true) or ml:find("f-16", 1, true) or ml:find("f-18", 1, true)
-        or ml:find("f-22", 1, true) or ml:find("f-35", 1, true) or ml:find("f-4", 1, true)
-        or ml:find("su-", 1, true) or ml:find("mig", 1, true) or ml:find("gripen", 1, true)
-        or ml:find("eurofighter", 1, true) or ml:find("rafale", 1, true) or ml:find("spitfire", 1, true)
-        or ml:find("mustang", 1, true) or ml:find("stuka", 1, true) or ml:find("a-10", 1, true)
-        or ml:find("harrier", 1, true) or ml:find("bomber", 1, true) or ml:find("raider", 1, true)
-        or ml:find("b-2", 1, true) or ml:find("b-29", 1, true) or ml:find("drone", 1, true) then
-        return "Aircraft"
     end
     return nil
 end
@@ -4612,14 +4641,27 @@ local function isModelOwnedByLocalPlayer(model, myVeh)
         return false
     end
 
-    for _, attrName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator", "UserId"}) do
-        if matchesMe(model:GetAttribute(attrName)) then
-            return true
+    local function checkContainerOwnership(inst)
+        for _, attrName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator", "UserId"}) do
+            if matchesMe(inst:GetAttribute(attrName)) then
+                return true
+            end
         end
+        for _, valName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator"}) do
+            local obj = inst:FindFirstChild(valName)
+            if obj and obj:IsA("ValueBase") and matchesMe(obj.Value) then
+                return true
+            end
+        end
+        return false
     end
-    for _, valName in ipairs({"Owner", "OwnerName", "Player", "Team", "Tycoon", "Creator"}) do
-        local obj = model:FindFirstChild(valName)
-        if obj and obj:IsA("ValueBase") and matchesMe(obj.Value) then
+
+    if checkContainerOwnership(model) then
+        return true
+    end
+    for _, subName in ipairs({"Misc", "Config", "Values", "Stats", "Info", "Settings"}) do
+        local sub = model:FindFirstChild(subName)
+        if sub and (sub:IsA("Folder") or sub:IsA("Configuration")) and checkContainerOwnership(sub) then
             return true
         end
     end
@@ -4634,13 +4676,13 @@ local function getBestVehicleTargetPart(model, cat)
     if not (model and model.Parent) then return nil end
     local vEntry = VehicleTargetCache[model]
     if vEntry and vEntry.aimPart and vEntry.aimPart.Parent and vEntry.aimPart:IsDescendantOf(model) then
-        return vEntry.aimPart, vEntry.boundRadius or 18
+        return vEntry.aimPart, vEntry.boundRadius or 20
     end
 
     local okP, pivCF = pcall(model.GetPivot, model)
     local centerPos = (okP and pivCF) and pivCF.Position or nil
     local okBB, _, bbSz = pcall(model.GetBoundingBox, model)
-    local boundRadius = (okBB and bbSz) and M.clamp(bbSz.Magnitude * 0.28, 6, 65) or 18
+    local boundRadius = (okBB and bbSz) and M.clamp(bbSz.Magnitude * 0.28, 8, 70) or 20
 
     local bestPart, bestScore = nil, -1e9
     local prim = model.PrimaryPart
@@ -4661,6 +4703,7 @@ local function getBestVehicleTargetPart(model, cat)
                     or nl:find("cabin", 1, true) ~= nil
                     or nl:find("tower", 1, true) ~= nil
                     or nl:find("sail", 1, true) ~= nil
+                    or nl:find("conning", 1, true) ~= nil
                     or nl:find("engine", 1, true) ~= nil
                     or nl:find("wing", 1, true) ~= nil
 
@@ -4678,6 +4721,7 @@ local function getBestVehicleTargetPart(model, cat)
                     or nl:find("glass", 1, true) ~= nil
                     or nl:find("window", 1, true) ~= nil
                     or nl:find("wheel", 1, true) ~= nil
+                    or nl:find("camera", 1, true) ~= nil
                     or d:IsA("Seat") or d:IsA("VehicleSeat")
 
                 if not isBadPart and (d.Transparency < 0.96 or isHitboxName) then
@@ -4717,23 +4761,23 @@ local function getBestVehicleTargetPart(model, cat)
     return bestPart, boundRadius
 end
 
-local function refreshFallbackAirAndSubList()
+local function refreshSubAndAC130List()
     local now = M.clock()
-    if (now - lastFallbackAirSubScan) < 0.85 then
-        return FallbackTrackedAirSub
+    if (now - lastSubAC130Scan) < 0.65 then
+        return TrackedSubAndAC130
     end
-    lastFallbackAirSubScan = now
+    lastSubAC130Scan = now
     local list, seen = {}, {}
     local function tryAdd(m, hintCat)
         if not (m and m.Parent and m:IsA("Model")) or seen[m] then return end
-        local cat = classifyTargetableAirOrSub(m, hintCat)
+        local cat = classifySubOrAC130(m, hintCat)
         if cat then
             seen[m] = true
             list[#list + 1] = {model = m, cat = cat}
         end
     end
 
-    -- 1. Everything already tracked live by VehicleESPModule
+    -- 1. Live VehicleESP tracked models (filtered strictly to Submarine / AC130)
     local vesTracked = Runtime.VehicleESP and Runtime.VehicleESP.Tracked
     if type(vesTracked) == "table" then
         for m, hintCat in pairs(vesTracked) do
@@ -4741,7 +4785,7 @@ local function refreshFallbackAirAndSubList()
         end
     end
 
-    -- 2. Direct scan of Game Systems & top-level workspace for AC-130 / Gunships / Planes / Helis / Submarines
+    -- 2. Scan Game Systems folders & direct children for Submarines and AC-130 Gunships
     local gs = workspace:FindFirstChild("Game Systems")
     if gs then
         for _, ch in ipairs(gs:GetChildren()) do
@@ -4749,30 +4793,65 @@ local function refreshFallbackAirAndSubList()
                 tryAdd(ch, nil)
             elseif ch:IsA("Folder") then
                 local nl = ch.Name:lower()
-                if nl:find("gunship", 1, true) or nl:find("plane", 1, true) or nl:find("jet", 1, true)
-                    or nl:find("aircraft", 1, true) or nl:find("heli", 1, true) or nl:find("sub", 1, true)
-                    or nl:find("drone", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true) then
+                if nl:find("sub", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true)
+                    or nl:find("naval", 1, true) or nl:find("gunship", 1, true) or nl:find("plane", 1, true)
+                    or nl:find("aircraft", 1, true) or nl:find("air", 1, true) or nl:find("ac-130", 1, true)
+                    or nl:find("ac130", 1, true) or nl:find("killstreak", 1, true) then
                     for _, sub in ipairs(ch:GetChildren()) do
                         if sub:IsA("Model") then
-                            tryAdd(sub, nil)
+                            tryAdd(sub, nl:find("sub", 1, true) and "Submarine" or nil)
+                        elseif sub:IsA("Folder") then
+                            for _, sub2 in ipairs(sub:GetChildren()) do
+                                if sub2:IsA("Model") then
+                                    tryAdd(sub2, nil)
+                                end
+                            end
                         end
                     end
                 end
             end
         end
     end
+
+    -- 3. Scan top-level workspace for directly-spawned AC-130 Gunships or Submarines
     for _, ch in ipairs(workspace:GetChildren()) do
         if ch:IsA("Model") then
+            tryAdd(ch, nil)
+        elseif ch:IsA("Folder") then
             local nl = ch.Name:lower()
-            if nl:find("ac-130", 1, true) or nl:find("ac130", 1, true) or nl:find("gunship", 1, true)
+            if nl:find("gunship", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true)
                 or nl:find("sub", 1, true) then
-                tryAdd(ch, nil)
+                for _, sub in ipairs(ch:GetChildren()) do
+                    if sub:IsA("Model") then
+                        tryAdd(sub, nl:find("sub", 1, true) and "Submarine" or nil)
+                    end
+                end
             end
         end
     end
 
-    FallbackTrackedAirSub = list
+    TrackedSubAndAC130 = list
     return list
+end
+
+function GunMods.dumpSubAndAC130(addLine, compactParts)
+    lastSubAC130Scan = -100
+    local subList = refreshSubAndAC130List()
+    addLine("Detected Submarines & AC-130s (" .. tostring(#subList) .. "):")
+    local myVehNow = getLocalVehicleAndSeat()
+    for i = 1, M.min(#subList, 8) do
+        local rec = subList[i]
+        local m = rec.model
+        if m and m.Parent then
+            local owned = isModelOwnedByLocalPlayer(m, myVehNow)
+            local alive = isTargetVehicleAlive(m)
+            local part = getBestVehicleTargetPart(m, rec.cat)
+            local line = M.fmtStr("  [%s] %s | alive=%s own=%s part=%s",
+                tostring(rec.cat), m:GetFullName(), tostring(alive), tostring(owned), part and part.Name or "nil")
+            addLine(line)
+            compactParts[#compactParts + 1] = M.fmtStr("%s:%s(own=%s)", tostring(rec.cat), m.Name, tostring(owned))
+        end
+    end
 end
 
 local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
@@ -4823,11 +4902,9 @@ local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
     return true, aimPart
 end
 
--- Unified Target Selector (Enemy Players + Submarines + Aircraft + AC-130 Priority / AC-130 Only):
---   - Reliable FOV detection (with angular bounding-radius grace for huge AC-130s, Aircraft & Submarines)
---   - Always Headshot on foot or through penetrable vehicle windows / Wallbang ON
---   - Locks autonomous & manned Submarines, Planes, Jets, Helis, Drones & AC-130 Gunships!
---   - AC-130 Only mode locks exclusively onto AC-130 Gunships; otherwise AC-130 gets priority boost!
+-- Unified Target Selector (Enemy Players + Remote/Unmanned Submarines + Remote/Unmanned AC-130 Gunships):
+--   - Enemy players (on foot, in tanks/cars/planes/helis/boats): Always Headshot or armored hull first
+--   - Submarines & AC-130 Gunships: detected directly as vehicle models since no enemy player sits inside them!
 --   - Shared by Silent Aim, AI Auto-Aim, and the Red/Green FOV Circle + Tracer
 local function getTarget(origin, forVehicle, bypassSilentCheck)
     if not Config.Active then
@@ -4859,105 +4936,93 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local cPart, cScore = nil, math.huge
     local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
 
-    local ac130Only = (Env.sneeky_ac130_only == true)
-    local lockAir = (Env.sneeky_lock_aircraft ~= false)
-    local lockSub = (Env.sneeky_lock_submarines ~= false)
+    -- 1. Enemy Players (on foot + manned vehicles/tanks/planes/helis/boats)
+    for _, player in next, Players:GetPlayers() do
+        if player == Player then continue end
 
-    -- 1. Enemy Players (skipped only when AC-130 Only mode is enabled)
-    if not ac130Only then
-        for _, player in next, Players:GetPlayers() do
-            if player == Player then continue end
+        local entry = PlayerCache[player]
+        local char = (entry and entry.char and entry.char.Parent) and entry.char or player.Character
+        if not (char and char.Parent) then continue end
 
-            local entry = PlayerCache[player]
-            local char = (entry and entry.char and entry.char.Parent) and entry.char or player.Character
-            if not (char and char.Parent) then continue end
+        local hum = (entry and entry.hum and entry.hum.Parent == char) and entry.hum or char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then continue end
+        if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
 
-            local hum = (entry and entry.hum and entry.hum.Parent == char) and entry.hum or char:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health <= 0 then continue end
-            if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
+        -- Always prioritize Head for guaranteed headshots
+        local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
+        if not headPart then
+            headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+        end
+        if not (headPart and headPart.Parent) then continue end
 
-            -- Always prioritize Head for guaranteed headshots
-            local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
-            if not headPart then
-                headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+        local pos = cam:WorldToViewportPoint(headPart.Position)
+        local screenDist
+        if pos.Z <= 0 then
+            -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
+            if not (bypassSilentCheck and forVehicle and isInfFov) then
+                continue
             end
-            if not (headPart and headPart.Parent) then continue end
-
-            local pos = cam:WorldToViewportPoint(headPart.Position)
-            local screenDist
-            if pos.Z <= 0 then
-                -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
-                if not (bypassSilentCheck and forVehicle and isInfFov) then
-                    continue
-                end
-                screenDist = 10000 + (headPart.Position - origin).Magnitude
-            else
-                screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
-                if not isInfFov and screenDist > maxFovDist then
-                    -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
-                    local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
-                    local rootInFov = false
-                    if rootPart and rootPart.Parent then
-                        local rPos = cam:WorldToViewportPoint(rootPart.Position)
-                        if rPos.Z > 0 then
-                            local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
-                            if rDist <= maxFovDist then
-                                screenDist = rDist
-                                rootInFov = true
-                            end
+            screenDist = 10000 + (headPart.Position - origin).Magnitude
+        else
+            screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+            if not isInfFov and screenDist > maxFovDist then
+                -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
+                local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
+                local rootInFov = false
+                if rootPart and rootPart.Parent then
+                    local rPos = cam:WorldToViewportPoint(rootPart.Position)
+                    if rPos.Z > 0 then
+                        local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
+                        if rDist <= maxFovDist then
+                            screenDist = rDist
+                            rootInFov = true
                         end
                     end
-                    if not rootInFov then
-                        continue
-                    end
+                end
+                if not rootInFov then
+                    continue
                 end
             end
+        end
 
-            local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
-            if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
-                -- Fallback if camera origin was clipped against a wall behind the player
-                okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
-            end
-            if not okHit or not hitPart then continue end
+        local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
+        if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
+            -- Fallback if camera origin was clipped against a wall behind the player
+            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
+        end
+        if not okHit or not hitPart then continue end
 
-            local worldDist = (hitPart.Position - origin).Magnitude
-            local score = isInfFov and worldDist or screenDist
-            if inVehicle then
-                local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 3600
-                if worldDist > rangeLimit then
-                    score = score + 100000 + worldDist
-                end
+        local worldDist = (hitPart.Position - origin).Magnitude
+        local score = isInfFov and worldDist or screenDist
+        if inVehicle then
+            local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 3600
+            if worldDist > rangeLimit then
+                score = score + 100000 + worldDist
             end
+        end
 
-            if score < cScore then
-                cPart = hitPart
-                cScore = score
-                cChar = char
-                cPlr = player
-                cMode = hitMode
-                cVeh = hitVeh
-                cPierceWin = pierceWin
-            end
+        if score < cScore then
+            cPart = hitPart
+            cScore = score
+            cChar = char
+            cPlr = player
+            cMode = hitMode
+            cVeh = hitVeh
+            cPierceWin = pierceWin
         end
     end
 
-    -- 2. Enemy Submarines, Aircraft (Planes / Jets / Helis / Drones) & AC-130 Gunships
-    if ac130Only or lockAir or lockSub then
-        local vehList = refreshFallbackAirAndSubList()
+    -- 2. Remote / Unmanned Enemy Submarines & AC-130 Gunships ONLY (no player inside them!)
+    local lockSub = (Env.sneeky_lock_submarines ~= false)
+    local lockAC130 = (Env.sneeky_lock_ac130 ~= false)
+    if lockSub or lockAC130 then
+        local vehList = refreshSubAndAC130List()
         local vpMin = M.min(cam.ViewportSize.X, cam.ViewportSize.Y)
         for i = 1, #vehList do
             local rec = vehList[i]
             local vModel = rec.model
             local vCat = rec.cat
-            local isAC130 = (vCat == "AC130")
-            local allowed = false
-            if ac130Only then
-                allowed = isAC130
-            elseif isAC130 or vCat == "Aircraft" then
-                allowed = lockAir
-            elseif vCat == "Submarine" then
-                allowed = lockSub
-            end
+            local allowed = (vCat == "Submarine" and lockSub) or (vCat == "AC130" and lockAC130)
 
             if allowed and isTargetVehicleAlive(vModel) and not isModelOwnedByLocalPlayer(vModel, myVehNow) then
                 local aimPart, boundRadius = getBestVehicleTargetPart(vModel, vCat)
@@ -4973,8 +5038,8 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
                     else
                         screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
                         if not isInfFov and screenDist > maxFovDist then
-                            -- Grant angular silhouette radius so aiming anywhere on a giant AC-130 or Submarine hull locks cleanly!
-                            local angPx = M.clamp((boundRadius / M.max(pos.Z, 1)) * vpMin * 0.65, 0, 75)
+                            -- Angular silhouette grace so aiming anywhere on a large Submarine or AC-130 hull locks cleanly
+                            local angPx = M.clamp((boundRadius / M.max(pos.Z, 1)) * vpMin * 0.65, 0, 80)
                             local effDist = M.max(0, screenDist - angPx)
                             if effDist > maxFovDist then
                                 continue
@@ -4991,13 +5056,8 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
 
                     local worldDist = (hitPart.Position - origin).Magnitude
                     local score = isInfFov and worldDist or screenDist
-                    -- High-altitude AC-130 / Aircraft / Submarine engagement range up to 9,000 studs
                     if inVehicle and worldDist > 9000 then
                         score = score + 100000 + worldDist
-                    end
-                    -- Special priority for AC-130 Gunships ("especially or only AC-130")
-                    if isAC130 then
-                        score = score * 0.30
                     end
 
                     if score < cScore then
@@ -5768,9 +5828,9 @@ local function startHomingAndVelocityLoops()
                 end
             end
         end
-        -- Track observed velocity & centripetal acceleration for circling AC-130s, Aircraft & Submarines
-        if Env.sneeky_ac130_only or Env.sneeky_lock_aircraft or Env.sneeky_lock_submarines then
-            local vehList = FallbackTrackedAirSub
+        -- Track observed velocity & centripetal acceleration for circling AC-130 Gunships & Submarines
+        if Env.sneeky_lock_submarines or Env.sneeky_lock_ac130 then
+            local vehList = TrackedSubAndAC130
             for i = 1, #vehList do
                 local rec = vehList[i]
                 local vModel = rec and rec.model
@@ -9181,11 +9241,11 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         8,
-        "✈️ Lock Aircraft & AC-130 (Planes / Helis / Jets / Drones)",
-        "Silent Aim + Auto-Aim lock enemy Aircraft & prioritize AC-130 Gunships",
-        "sneeky_lock_aircraft",
-        function() return Env.sneeky_lock_aircraft end,
-        function(v) Env.sneeky_lock_aircraft = v end,
+        "🚤 Lock Submarines (No Player Inside)",
+        "Silent Aim + Auto-Aim detect & lock enemy Submarines (even submerged)",
+        "sneeky_lock_submarines",
+        function() return Env.sneeky_lock_submarines end,
+        function(v) Env.sneeky_lock_submarines = v end,
         "Main",
         295
     )
@@ -9193,25 +9253,13 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         9,
-        "🚤 Lock Submarines (Hull / Tower / Underwater)",
-        "Silent Aim + Auto-Aim lock enemy Submarines even underwater or unmanned",
-        "sneeky_lock_submarines",
-        function() return Env.sneeky_lock_submarines end,
-        function(v) Env.sneeky_lock_submarines = v end,
+        "✈️ Lock AC-130 Gunship (No Player Inside)",
+        "Silent Aim + Auto-Aim detect & lock enemy AC-130 Gunships only",
+        "sneeky_lock_ac130",
+        function() return Env.sneeky_lock_ac130 end,
+        function(v) Env.sneeky_lock_ac130 = v end,
         "Main",
         340
-    )
-
-    addToggleCard(
-        Pages["Main"],
-        10,
-        "🎯 AC-130 Only Mode (Exclusive AC-130 Lock)",
-        "ON: Locks ONLY enemy AC-130 Gunships · OFF: Players + Air + Subs (AC-130 priority)",
-        "sneeky_ac130_only",
-        function() return Env.sneeky_ac130_only end,
-        function(v) Env.sneeky_ac130_only = v end,
-        "Main",
-        385
     )
 
     -- Esp Tab (Player ESP + Kill-Cam Full-Vehicle Highlight ESP)
