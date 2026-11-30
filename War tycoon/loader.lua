@@ -4039,8 +4039,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v33 ==="}
-        local compactParts = {"YUI_DUMP_v33"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v34 ==="}
+        local compactParts = {"YUI_DUMP_v34"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4525,12 +4525,16 @@ local function resolveTargetHitMode(origin, headPart, targetChar, entry)
         return false, nil, nil, nil, false
     end
 
-    local enemyVeh = getEnemyVehicleModel(targetChar, entry)
-
-    -- Wallbang ON: always pierce straight to Head (ignores walls, armor, vehicles, planes, helis)
+    -- Wallbang ON: 100% guaranteed direct HEADSHOT regardless of vehicle, tank, jet, heli, wall, shield or terrain!
+    -- Completely ignores the hit-vehicle-first rule and forces Head.CanQuery = true for enclosed riders.
     if Env.sneeky_wallbang then
-        return true, headPart, "HEAD", enemyVeh, true
+        if not headPart.CanQuery then
+            pcall(function() headPart.CanQuery = true end)
+        end
+        return true, headPart, "HEAD", nil, true
     end
+
+    local enemyVeh = getEnemyVehicleModel(targetChar, entry)
 
     local targetPos = headPart.Position
     local dirVec = targetPos - origin
@@ -5003,10 +5007,11 @@ local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
     return true, aimPart
 end
 
--- Unified Target Selector (Enemy Players + Remote/Unmanned Submarines + Remote/Unmanned AC-130 Gunships):
---   - Enemy players (on foot, in tanks/cars/planes/helis/boats): Always Headshot or armored hull first
---   - Submarines & AC-130 Gunships: detected directly as vehicle models since no enemy player sits inside them!
---   - Shared by Silent Aim, AI Auto-Aim, and the Red/Green FOV Circle + Tracer
+-- Unified Advanced Target Selector (Enemy Players + Remote/Unmanned Submarines + AC-130 Gunships):
+--   - Wallbang ON: 100% direct HEADSHOT on any enemy player regardless of vehicle, armor, wall, base shield, or cover
+--   - True 360-degree targeting when FOV == inf (works for both infantry Silent Aim & vehicles!)
+--   - Multi-point FOV detection (Head -> Root -> Enemy Vehicle Pivot) so riders inside tanks/jets/helis lock cleanly onto Head
+--   - StreamingEnabled auto-stream assist + multi-origin cover-clip fallback when Wallbang OFF
 local function getTarget(origin, forVehicle, bypassSilentCheck)
     if not Config.Active then
         return nil, nil, nil, nil, nil, nil, false
@@ -5024,7 +5029,9 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
 
     local myEntry = PlayerCache[Player]
     local myHead = myEntry and myEntry.head and myEntry.head.Parent and myEntry.head or (Player.Character and Player.Character:FindFirstChild("Head"))
-    local fallbackOrigin = (myHead and myHead.Position) or origin
+    local myRoot = myEntry and myEntry.root and myEntry.root.Parent and myEntry.root or (Player.Character and Player.Character:FindFirstChild("HumanoidRootPart"))
+    local fallbackOrigin1 = (myHead and myHead.Position) or origin
+    local fallbackOrigin2 = (myRoot and (myRoot.Position + Vector3.new(0, 1.5, 0))) or fallbackOrigin1
 
     local fovSize = tonumber(Env.sneeky_fov_size) or 140
     local isInfFov = (fovSize == math.huge or fovSize >= 1e9)
@@ -5033,11 +5040,14 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local myVehNow, mySeatNow = getLocalVehicleAndSeat()
     local inVehicle = forVehicle or (myVehNow ~= nil)
     local myVehClass = myVehNow and getLocalVehicleClass(myVehNow, mySeatNow) or "Ground"
+    local wallbangOn = (Env.sneeky_wallbang == true)
+    local now = M.clock()
 
     local cPart, cScore = nil, math.huge
     local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
+    local foundPlayerTarget = false
 
-    -- 1. Enemy Players (on foot + manned vehicles/tanks/planes/helis/boats)
+    -- 1. Enemy Players (on foot + inside ANY tank, car, jet, heli, boat, ship, or turret)
     for _, player in next, Players:GetPlayers() do
         if player == Player then continue end
 
@@ -5049,53 +5059,85 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         if hum and hum.Health <= 0 then continue end
         if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
 
-        -- Always prioritize Head for guaranteed headshots
+        -- Always prioritize exact Head for guaranteed headshots
         local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
         if not headPart then
-            headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+            headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+            -- StreamingEnabled assist: request streaming around distant enemy character so Head loads in!
+            if not headPart and entry and (now - (entry.lastStreamReq or -100)) >= 1.5 then
+                entry.lastStreamReq = now
+                local okP, pCF = pcall(char.GetPivot, char)
+                if okP and pCF and Player.RequestStreamAroundAsync then
+                    task.spawn(pcall, Player.RequestStreamAroundAsync, Player, pCF.Position)
+                end
+            end
         end
         if not (headPart and headPart.Parent) then continue end
 
         local pos = cam:WorldToViewportPoint(headPart.Position)
         local screenDist
         if pos.Z <= 0 then
-            -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
-            if not (bypassSilentCheck and forVehicle and isInfFov) then
+            -- Behind camera: allow full 360-degree targeting whenever FOV is inf!
+            if not isInfFov then
                 continue
             end
             screenDist = 10000 + (headPart.Position - origin).Magnitude
         else
             screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
             if not isInfFov and screenDist > maxFovDist then
-                -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
+                -- Multi-point FOV assist: check Root + Vehicle Pivot so aiming at an enemy's vehicle/body still snaps straight to Head!
+                local matchedInFov = false
                 local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
-                local rootInFov = false
                 if rootPart and rootPart.Parent then
                     local rPos = cam:WorldToViewportPoint(rootPart.Position)
                     if rPos.Z > 0 then
                         local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
                         if rDist <= maxFovDist then
                             screenDist = rDist
-                            rootInFov = true
+                            matchedInFov = true
                         end
                     end
                 end
-                if not rootInFov then
+                if not matchedInFov then
+                    local eVeh = getEnemyVehicleModel(char, entry)
+                    if eVeh and eVeh.Parent then
+                        local okP, vCF = pcall(eVeh.GetPivot, eVeh)
+                        if okP and vCF then
+                            local vPos = cam:WorldToViewportPoint(vCF.Position)
+                            if vPos.Z > 0 then
+                                local vDist = (Vector2.new(vPos.X, vPos.Y) - screenRef).Magnitude
+                                if vDist <= (maxFovDist + (wallbangOn and 45 or 20)) then
+                                    screenDist = vDist
+                                    matchedInFov = true
+                                end
+                            end
+                        end
+                    end
+                end
+                if not matchedInFov then
                     continue
                 end
             end
         end
 
         local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
-        if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
-            -- Fallback if camera origin was clipped against a wall behind the player
-            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
+        if not okHit and (fallbackOrigin1 - origin).Magnitude > 0.5 then
+            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin1, headPart, char, entry)
+        end
+        if not okHit and (fallbackOrigin2 - fallbackOrigin1).Magnitude > 0.5 then
+            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin2, headPart, char, entry)
         end
         if not okHit or not hitPart then continue end
 
         local worldDist = (hitPart.Position - origin).Magnitude
         local score = isInfFov and worldDist or screenDist
-        if inVehicle then
+        -- Slight screen-center + low-HP finish bias when Wallbang is ON for faster kills
+        if wallbangOn and not isInfFov then
+            if hum and hum.Health > 0 and hum.MaxHealth > 0 then
+                score = score * (0.88 + 0.12 * M.clamp(hum.Health / hum.MaxHealth, 0, 1))
+            end
+        end
+        if inVehicle and not wallbangOn then
             local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 3600
             if worldDist > rangeLimit then
                 score = score + 100000 + worldDist
@@ -5110,13 +5152,15 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
             cMode = hitMode
             cVeh = hitVeh
             cPierceWin = pierceWin
+            foundPlayerTarget = true
         end
     end
 
     -- 2. Remote / Unmanned Enemy Submarines & AC-130 Gunships ONLY (no player inside them!)
+    -- When Wallbang is ON and an enemy player is already locked in FOV, keep the 100% Headshot lock on the player!
     local lockSub = (Env.sneeky_lock_submarines ~= false)
     local lockAC130 = (Env.sneeky_lock_ac130 ~= false)
-    if lockSub or lockAC130 then
+    if (lockSub or lockAC130) and not (wallbangOn and foundPlayerTarget) then
         local vehList = refreshSubAndAC130List()
         local vpMin = M.min(cam.ViewportSize.X, cam.ViewportSize.Y)
         for i = 1, #vehList do
@@ -5132,7 +5176,7 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
                     local pos = cam:WorldToViewportPoint(aimWorldPos)
                     local screenDist
                     if pos.Z <= 0 then
-                        if not (bypassSilentCheck and forVehicle and isInfFov) then
+                        if not isInfFov then
                             continue
                         end
                         screenDist = 10000 + (aimWorldPos - origin).Magnitude
@@ -5150,8 +5194,8 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
                     end
 
                     local okVis, hitPart = resolveVehicleTargetVisibility(origin, aimPart, vModel)
-                    if not okVis and (fallbackOrigin - origin).Magnitude > 0.5 then
-                        okVis, hitPart = resolveVehicleTargetVisibility(fallbackOrigin, aimPart, vModel)
+                    if not okVis and (fallbackOrigin1 - origin).Magnitude > 0.5 then
+                        okVis, hitPart = resolveVehicleTargetVisibility(fallbackOrigin1, aimPart, vModel)
                     end
                     if not okVis or not hitPart then continue end
 
@@ -5244,8 +5288,16 @@ function DrawLib.new(sFOV, tFunc, mCenter)
     local function cSet(modeState)
         if self.lastGreen == modeState then return end
         self.lastGreen = modeState
-        local colour = (modeState == "MISSILE") and Color3.fromRGB(0, 235, 255)
-            or (modeState and Color3.new(0, 1, 0) or Color3.new(1, 0, 0))
+        local colour
+        if modeState == "MISSILE" then
+            colour = Color3.fromRGB(0, 235, 255)
+        elseif modeState == "WALLBANG" then
+            colour = Color3.fromRGB(255, 55, 200)
+        elseif modeState then
+            colour = Color3.new(0, 1, 0)
+        else
+            colour = Color3.new(1, 0, 0)
+        end
         if self.fovStroke then
             self.fovStroke.Color = colour
         end
@@ -5302,7 +5354,8 @@ function DrawLib.new(sFOV, tFunc, mCenter)
                         end
                         if not self.line.Visible then self.line.Visible = true end
                         local guidingMissile = (Env.__YUI_WT_LIVE_REFS_V15 and Env.__YUI_WT_LIVE_REFS_V15.missileGuiding == true)
-                        cSet(guidingMissile and "MISSILE" or true)
+                        local stateTag = guidingMissile and "MISSILE" or (Env.sneeky_wallbang and "WALLBANG" or true)
+                        cSet(stateTag)
                         return
                     end
                 end
@@ -5953,6 +6006,18 @@ local function updateVehicleAimState(dt)
         return
     end
 
+    -- If Wallbang is ON and we have a locked enemy player, force direct HEAD lock immediately!
+    if Env.sneeky_wallbang and cPlr then
+        local pe = PlayerCache[cPlr]
+        local headP = (pe and pe.head and pe.head.Parent) and pe.head or (cChar and cChar:FindFirstChild("Head"))
+        if headP and headP.Parent then
+            if not headP.CanQuery then pcall(function() headP.CanQuery = true end) end
+            cPart = headP
+            cMode = "HEAD"
+            cVeh = nil
+        end
+    end
+
     VehicleAimState.lockedTargetPart = cPart
     VehicleAimState.lockedTargetChar = cChar
     VehicleAimState.lockedTargetPlr = cPlr
@@ -6120,7 +6185,7 @@ local function reaimCastEntry(item, dt)
         return false
     end
     local c = item.target
-    if not (c and c.Parent) or (M.clock() - item.born) > 3.5 then
+    if not (c and c.Parent) or (M.clock() - item.born) > 4.5 then
         return false
     end
     local entry = item.entry
@@ -6148,30 +6213,23 @@ local function reaimCastEntry(item, dt)
             ri.CanPierceCallback = item.pierce
         end
 
-        local safeDt = M.clamp(tonumber(dt) or lastCombatDt, 0.001, 0.1)
+        local safeDt = M.clamp(tonumber(dt) or lastCombatDt, 0.004, 0.065)
         local totalRuntime = tonumber(st.TotalRuntime) or 0
-        local livePos = c.Position
         local trajs = st.Trajectories
 
+        -- Live predicted Head/Target position with velocity + acceleration lead
+        local basePos = c.Position
+        local tVel = getPredictedPartPos(c, entry, 1) - basePos
+        local tAcc = (entry and entry.obsAccel) or Vector3.zero
+        local curPos = nil
         if totalRuntime == 0 then
             local t1 = type(trajs) == "table" and trajs[1]
-            local curOrigin = (type(t1) == "table" and typeof(t1.Origin) == "Vector3") and t1.Origin or item.origin
-            local vec = livePos - curOrigin
-            local d = vec.Magnitude
-            if d > 0.001 then
-                local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
-                local newVel = (vec / d) * (stepDist / safeDt)
-                if type(t1) == "table" then
-                    t1.InitialVelocity = newVel
-                    t1.Acceleration = Vector3.zero
-                else
-                    pcall(cast.SetAcceleration, cast, Vector3.zero)
-                    pcall(cast.SetVelocity, cast, newVel)
-                end
-            end
+            curPos = (type(t1) == "table" and typeof(t1.Origin) == "Vector3") and t1.Origin or item.origin
         else
-            local okP, curPos = pcall(cast.GetPosition, cast)
-            if not okP or typeof(curPos) ~= "Vector3" then
+            local okP, pVal = pcall(cast.GetPosition, cast)
+            if okP and typeof(pVal) == "Vector3" then
+                curPos = pVal
+            else
                 local lastT = type(trajs) == "table" and trajs[#trajs]
                 if type(lastT) == "table" and typeof(lastT.Origin) == "Vector3" then
                     local segElapsed = M.max(0, totalRuntime - (tonumber(lastT.StartTime) or 0))
@@ -6180,15 +6238,49 @@ local function reaimCastEntry(item, dt)
                     curPos = lastT.Origin + iv * segElapsed + acc * (0.5 * segElapsed * segElapsed)
                 end
             end
-            if typeof(curPos) == "Vector3" then
-                local vec = livePos - curPos
-                local d = vec.Magnitude
-                if d > 0.001 then
-                    local stepDist = (d <= 14000) and M.clamp(d + 250, 500, 14500) or 14000
-                    local newVel = (vec / d) * (stepDist / safeDt)
-                    pcall(cast.SetAcceleration, cast, Vector3.zero)
+        end
+        if typeof(curPos) ~= "Vector3" then
+            return false
+        end
+
+        local desiredAcc = item.zeroGrav and Vector3.zero or (item.accel or Vector3.zero)
+        local newVel = nil
+
+        if item.fixedSpeed then
+            -- Vehicle / Turret / C-RAM Homing at exact server-valid speed (zero gravity when Wallbang ON!)
+            local fSpd = item.fixedSpeed
+            local interceptPos = computeExactBallisticIntercept(curPos, c, entry, item.mode, fSpd, desiredAcc, Vector3.zero, tVel)
+            local vec = interceptPos - curPos
+            local d = vec.Magnitude
+            if d > 0.001 then
+                newVel = (vec / d) * fSpd
+            end
+        else
+            -- Infantry Gun 1-Frame Precision Snap Homing (leads moving targets so even 300-stud/s jet riders get Headshotted!)
+            local leadT = M.clamp(safeDt * 0.85, 0.004, 0.04)
+            local livePos = basePos + tVel * leadT + tAcc * (0.5 * leadT * leadT * 0.25)
+            local vec = livePos - curPos
+            local d = vec.Magnitude
+            if d > 0.001 then
+                local pad = M.clamp(d * 0.20, 22, 145)
+                local stepDist = (d <= 13800) and M.clamp(d + pad, 120, 14200) or 13800
+                newVel = (vec / d) * (stepDist / safeDt)
+            end
+        end
+
+        if newVel then
+            if totalRuntime == 0 then
+                local t1 = type(trajs) == "table" and trajs[1]
+                if type(t1) == "table" then
+                    t1.InitialVelocity = newVel
+                    t1.Acceleration = desiredAcc
+                else
+                    pcall(cast.SetAcceleration, cast, desiredAcc)
                     pcall(cast.SetVelocity, cast, newVel)
                 end
+            else
+                pcall(cast.SetAcceleration, cast, desiredAcc)
+                pcall(cast.SetVelocity, cast, newVel)
             end
         end
         return true
@@ -6326,10 +6418,11 @@ local function isLocalShotOrigin(origin)
     local camPos = cam and cam.CFrame.Position
     local myVeh = getLocalVehicleAndSeat()
 
+    local charVelPad = (myRoot and myRoot.Parent) and M.clamp(myRoot.AssemblyLinearVelocity.Magnitude * 0.30, 0, 90) or 0
     local nearLocal = false
-    if myRoot and myRoot.Parent and (origin - myRoot.Position).Magnitude <= 30 then
+    if myRoot and myRoot.Parent and (origin - myRoot.Position).Magnitude <= (32 + charVelPad) then
         nearLocal = true
-    elseif myHead and myHead.Parent and (origin - myHead.Position).Magnitude <= 30 then
+    elseif myHead and myHead.Parent and (origin - myHead.Position).Magnitude <= (32 + charVelPad) then
         nearLocal = true
     elseif camPos and (origin - camPos).Magnitude <= 85 then
         nearLocal = true
@@ -6973,43 +7066,83 @@ local function setupWarTycoonBulletHook()
             local okG, c, _, cChar, cPlr, cMode, cVeh, cPierceWin = pcall(getter, origin, isVehicleOrTurretShot, false)
             if okG and c and c.Parent then
                 GunMods.Stats.acSilent += 1
+                local useWallbang = (Env.sneeky_wallbang == true)
+
+                -- Wallbang 100% Headshot Guarantee: if targeting ANY player (even inside tank/jet/heli/car),
+                -- force the target part directly to their Head and ignore vehicle-first rules!
+                if useWallbang and cPlr then
+                    local pe = PlayerCache[cPlr]
+                    local strictHead = (pe and pe.head and pe.head.Parent) and pe.head or (cChar and cChar:FindFirstChild("Head"))
+                    if strictHead and strictHead.Parent then
+                        c = strictHead
+                        cMode = "HEAD"
+                        cVeh = nil
+                        cPierceWin = true
+                    end
+                end
+
                 if not c.CanQuery then
                     pcall(function() c.CanQuery = true end)
                 end
+
                 local entry = (cPlr and PlayerCache[cPlr]) or (cVeh and VehicleTargetCache[cVeh]) or nil
-                local aimPoint = c.Position
-                local distToTarget = (aimPoint - origin).Magnitude
-                local safeDt = M.clamp(lastCombatDt or (1 / 60), 0.008, 0.05)
-                -- Safe infinite-range step speed: stays under Roblox's 15,000-stud single-raycast cap so long-range hits NEVER miss!
-                local stepDist = (distToTarget <= 13500) and M.clamp(distToTarget + 250, 500, 14200) or 13500
-                local shotSpeed = stepDist / safeDt
+                local rawCastAccel = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
+                    and castDataPacket.Acceleration or Vector3.zero
+                local zeroGrav = (useWallbang or not isVehicleOrTurretShot)
+                local effectiveAccel = zeroGrav and Vector3.zero or rawCastAccel
+
+                local basePos = c.Position
+                local distToTarget = (basePos - origin).Magnitude
+                local safeDt = M.clamp(lastCombatDt or (1 / 60), 0.008, 0.045)
+                local aimPoint = basePos
+                local shotSpeed
 
                 if isVehicleOrTurretShot then
-                    -- Tank / Heli / Plane / Ship / Submarine / Turret / C-RAM:
-                    -- Uses the EXACT same 100% accurate AI ballistic intercept solver as AI Auto-Aim!
+                    -- Vehicle / Tank / Heli / Plane / Ship / Sub / Turret / C-RAM:
+                    -- Server-valid speed + exact acceleration match (zero gravity when Wallbang ON, real gravity when OFF!)
                     shotSpeed = validCastSpeed or origCastSpeed or 2200
-                    local accelVec = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
-                        and castDataPacket.Acceleration or Vector3.zero
                     local _, mySeatNow = getLocalVehicleAndSeat()
                     local myVehVel = (mySeatNow and mySeatNow:IsA("BasePart")) and mySeatNow.AssemblyLinearVelocity or Vector3.zero
                     local tKey = cPlr or cVeh
                     local velHint = (tKey ~= nil and VehicleAimState.lastTargetKey == tKey and VehicleAimState.smoothedVel.Magnitude > 0.1)
                         and VehicleAimState.smoothedVel or nil
-                    aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, accelVec, myVehVel, velHint)
+                    aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, effectiveAccel, myVehVel, velHint)
+                else
+                    -- Infantry Guns (Rifles / Snipers / SMGs / Shotguns / Pistols):
+                    -- 1-frame velocity + acceleration lead so even 300-stud/s jets/helis/cars get Headshotted on Frame 1!
+                    local tVel = getPredictedPartPos(c, entry, 1) - basePos
+                    local tAcc = (entry and entry.obsAccel) or Vector3.zero
+                    local leadT = M.clamp(safeDt * 0.90, 0.006, 0.042)
+                    aimPoint = basePos + tVel * leadT + tAcc * (0.5 * leadT * leadT * 0.25)
+                    local predDist = (aimPoint - origin).Magnitude
+                    local pad = M.clamp(predDist * 0.18, 28, 160)
+                    local stepDist = (predDist <= 13600) and M.clamp(predDist + pad, 160, 14200) or 13600
+                    shotSpeed = stepDist / safeDt
                 end
 
                 local dir = aimPoint - origin
                 local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
                 local launchVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
 
-                local useWallbang = (Env.sneeky_wallbang == true)
                 local useWindowPierce = (not useWallbang) and (cMode == "HEAD") and (cPierceWin == true)
-                local useVehicleHit = (cMode == "VEHICLE")
+                local useVehicleHit = (cMode == "VEHICLE") and not (useWallbang and cPlr ~= nil)
                 local useWhitelist = (useWallbang or useWindowPierce or useVehicleHit)
 
                 local targetParams, pierceFn = nil, nil
-                if useVehicleHit then
-                    -- Submarine / Aircraft / AC-130 / Armored Vehicle: hit the vehicle hull/hitbox cleanly (through water/walls if Wallbang ON)
+                if useWallbang and not useVehicleHit then
+                    -- WALLBANG ON (100% Headshot): ONLY the enemy's exact Head exists in the raycast world!
+                    -- Pierces all walls, mountains, Base Shields, tanks, planes, helis, water & hats straight into Head!
+                    targetParams = RaycastParams.new()
+                    targetParams.FilterType = Enum.RaycastFilterType.Include
+                    targetParams.FilterDescendantsInstances = {c}
+                    targetParams.IgnoreWater = true
+                    targetParams.RespectCanCollide = false
+                    pierceFn = function(_, rayResult)
+                        local hitInst = rayResult and rayResult.Instance
+                        return not (hitInst and (hitInst == c or hitInst:IsDescendantOf(c)))
+                    end
+                elseif useVehicleHit then
+                    -- Unmanned Submarine / AC-130 OR Armored Vehicle (Wallbang OFF): hit the vehicle hull/hitbox cleanly
                     targetParams = RaycastParams.new()
                     targetParams.FilterType = Enum.RaycastFilterType.Include
                     targetParams.FilterDescendantsInstances = {cVeh or c}
@@ -7022,8 +7155,8 @@ local function setupWarTycoonBulletHook()
                         if cChar and hitInst:IsDescendantOf(cChar) then return true end
                         return false
                     end
-                elseif useWallbang or useWindowPierce then
-                    -- Wallbang ON or penetrable window: headshot straight into exact Head part at ANY range
+                elseif useWindowPierce then
+                    -- Penetrable vehicle window / glass (Wallbang OFF): headshot cleanly through glass into exact Head
                     targetParams = RaycastParams.new()
                     targetParams.FilterType = Enum.RaycastFilterType.Include
                     targetParams.FilterDescendantsInstances = {c}
@@ -7031,11 +7164,11 @@ local function setupWarTycoonBulletHook()
                     targetParams.RespectCanCollide = false
                     pierceFn = function(_, rayResult)
                         local hitInst = rayResult and rayResult.Instance
-                        return not (hitInst and hitInst == c)
+                        return not (hitInst and (hitInst == c or hitInst:IsDescendantOf(c)))
                     end
                 end
 
-                -- ALWAYS extend MaxDistance = 9e9 for TRUE Infinite Range kills (and zero drop on infantry shots)
+                -- ALWAYS extend MaxDistance = 9e9 for TRUE Infinite Range kills
                 local hasOrigParams, origParams = false, nil
                 local hasOrigPierce, origPierce = false, nil
                 local hasOrigMaxDist, origMaxDist = false, nil
@@ -7049,7 +7182,7 @@ local function setupWarTycoonBulletHook()
                         if hasOrigParams and targetParams then castDataPacket.RaycastParams = targetParams end
                         if hasOrigPierce and pierceFn then castDataPacket.CanPierceFunction = pierceFn end
                         if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
-                        if hasOrigAccel and (useWallbang or not isVehicleOrTurretShot) then castDataPacket.Acceleration = Vector3.zero end
+                        if hasOrigAccel and zeroGrav then castDataPacket.Acceleration = Vector3.zero end
                     end)
                 end
 
@@ -7073,12 +7206,13 @@ local function setupWarTycoonBulletHook()
                                 if pierceFn then castObj.RayInfo.CanPierceCallback = pierceFn end
                                 castObj.RayInfo.MaxDistance = 9e9
                             end
-                            if (useWallbang or not isVehicleOrTurretShot) and type(castObj.SetAcceleration) == "function" then
+                            if zeroGrav and type(castObj.SetAcceleration) == "function" then
                                 castObj:SetAcceleration(Vector3.zero)
                             end
                         end)
-                        -- Arm multi-segment infinite-range homing for infantry shots so enemies at 500..50,000+ studs ALWAYS die!
-                        if not isVehicleOrTurretShot then
+                        -- Arm live homing on ALL infantry shots AND ALL vehicle/turret shots (Wallbang + long-range Silent Aim)
+                        -- Vehicle shots stay at exact server-valid fixedSpeed so damage is 100% real and never drops!
+                        if (not isVehicleOrTurretShot) or useWallbang or useWindowPierce or useVehicleHit or distToTarget > 55 then
                             ActiveHomingCasts[#ActiveHomingCasts + 1] = {
                                 cast = castObj,
                                 target = c,
@@ -7090,6 +7224,10 @@ local function setupWarTycoonBulletHook()
                                 useWhitelist = useWhitelist,
                                 params = targetParams,
                                 pierce = pierceFn,
+                                fixedSpeed = isVehicleOrTurretShot and shotSpeed or nil,
+                                zeroGrav = zeroGrav,
+                                accel = effectiveAccel,
+                                isWallbang = useWallbang,
                             }
                         end
                     end
@@ -9911,8 +10049,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         6,
-        "💥 Wallbang (Ignore Walls / Any Material)",
-        "Head-only pierce through all walls, armor & materials (Inf range)",
+        "💥 Wallbang (100% Headshot Anywhere · Ignores Vehicles)",
+        "100% direct Headshot through walls, tanks, jets, helis, shields & cover",
         "sneeky_wallbang",
         function() return Env.sneeky_wallbang end,
         function(v) Env.sneeky_wallbang = v end,
@@ -10661,6 +10799,18 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end
 
+    local function bindSetTap(btn, cb)
+        local lastT = 0
+        local function go()
+            local now = M.clock()
+            if (now - lastT) < 0.25 then return end
+            lastT = now
+            cb()
+        end
+        btn.Activated:Connect(go)
+        btn.MouseButton1Click:Connect(go)
+    end
+
     local RejoinBtn = UILib.new("TextButton", {
         Size = UDim2.new(1, -6, 0, 30),
         BackgroundColor3 = Color3.fromRGB(32, 46, 68),
@@ -10674,7 +10824,7 @@ local function buildPlainHubUI(onRefresh, onKill)
     UILib.corner(RejoinBtn, UDim.new(0, 7))
     UILib.stroke(RejoinBtn, Theme.CyberCyan, 1)
     UILib.attachPressSpring(RejoinBtn)
-    RejoinBtn.MouseButton1Click:Connect(function()
+    bindSetTap(RejoinBtn, function()
         Core.playMeowSFX()
         RejoinBtn.Text = "⏳ Rejoining Same Server..."
         pcall(function()
@@ -10686,6 +10836,260 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end)
 
+    -- Smart Server Hop (Random Active / Low-Pop / High-Pop + Auto-Retry on Teleport Failure)
+    do
+        Env.__YUI_HOPPED_JOBS = Env.__YUI_HOPPED_JOBS or {}
+        Env.__YUI_HOPPED_JOBS[tostring(game.JobId)] = true
+        local hopping = false
+        local hopDrawerOpen = false
+        local pendingCandidates = {}
+        local pendingIdx = 0
+
+        local HopBtn = UILib.new("TextButton", {
+            Size = UDim2.new(1, -6, 0, 30),
+            BackgroundColor3 = Color3.fromRGB(28, 52, 58),
+            Text = "🌐 Server Hop (Random / Low-Pop / High-Pop)  v",
+            TextColor3 = Theme.Green,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            LayoutOrder = 6,
+            ZIndex = 4,
+        }, Pages["Settings"])
+        UILib.corner(HopBtn, UDim.new(0, 7))
+        UILib.stroke(HopBtn, Theme.Green, 1)
+        UILib.attachPressSpring(HopBtn)
+
+        local HopDrawer = UILib.new("Frame", {
+            Size = UDim2.new(1, -6, 0, 30),
+            BackgroundColor3 = Theme.BgGlass,
+            BorderSizePixel = 0,
+            Visible = false,
+            LayoutOrder = 7,
+            ZIndex = 4,
+        }, Pages["Settings"])
+        UILib.corner(HopDrawer, UDim.new(0, 6))
+        UILib.stroke(HopDrawer, Theme.Green, 1, 0.45)
+        UILib.new("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            Padding = UDim.new(0, 4),
+            HorizontalAlignment = Enum.HorizontalAlignment.Center,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+        }, HopDrawer)
+        UILib.new("UIPadding", {PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)}, HopDrawer)
+
+        local HopRandBtn = UILib.new("TextButton", {
+            Size = UDim2.new(0.34, -2, 0, 22),
+            BackgroundColor3 = Color3.fromRGB(36, 56, 66),
+            Text = "🎲 Random",
+            TextColor3 = Theme.CyberCyan,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 5,
+        }, HopDrawer)
+        UILib.corner(HopRandBtn, UDim.new(0, 5))
+        UILib.attachPressSpring(HopRandBtn)
+
+        local HopLowBtn = UILib.new("TextButton", {
+            Size = UDim2.new(0.33, -2, 0, 22),
+            BackgroundColor3 = Color3.fromRGB(26, 58, 46),
+            Text = "📉 Low-Pop",
+            TextColor3 = Theme.Green,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 5,
+        }, HopDrawer)
+        UILib.corner(HopLowBtn, UDim.new(0, 5))
+        UILib.attachPressSpring(HopLowBtn)
+
+        local HopHighBtn = UILib.new("TextButton", {
+            Size = UDim2.new(0.33, -2, 0, 22),
+            BackgroundColor3 = Color3.fromRGB(64, 30, 54),
+            Text = "🔥 High-Pop",
+            TextColor3 = Theme.SakuraSoft,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            ZIndex = 5,
+        }, HopDrawer)
+        UILib.corner(HopHighBtn, UDim.new(0, 5))
+        UILib.attachPressSpring(HopHighBtn)
+
+        local function fetchUrlText(url)
+            local reqFn = (type(request) == "function" and request)
+                or (type(http_request) == "function" and http_request)
+                or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+                or (type(fluxus) == "table" and type(fluxus.request) == "function" and fluxus.request)
+                or (type(http) == "table" and type(http.request) == "function" and http.request)
+                or nil
+            if reqFn then
+                local okR, res = pcall(reqFn, {Url = url, Method = "GET"})
+                if okR and type(res) == "table" and type(res.Body) == "string" and #res.Body > 2 then
+                    return res.Body
+                end
+            end
+            local okG, body = pcall(function() return game:HttpGet(url) end)
+            if okG and type(body) == "string" and #body > 2 then
+                return body
+            end
+            return nil
+        end
+
+        local function tryTeleportNext()
+            while pendingIdx < #pendingCandidates do
+                pendingIdx += 1
+                local pick = pendingCandidates[pendingIdx]
+                if pick and pick.id then
+                    Env.__YUI_HOPPED_JOBS[tostring(pick.id)] = true
+                    if HopBtn and HopBtn.Parent then
+                        HopBtn.Text = M.fmtStr("🚀 Hopping (%d/%d players)...", pick.playing or 0, pick.maxPlayers or 0)
+                    end
+                    local okT = pcall(function()
+                        Services.TeleportService:TeleportToPlaceInstance(game.PlaceId, pick.id, Player)
+                    end)
+                    if okT then
+                        return true
+                    end
+                end
+            end
+            return false
+        end
+
+        Core.track(Services.TeleportService.TeleportInitFailed:Connect(function(plr)
+            if not hopping or plr ~= Player then return end
+            task.delay(0.35, function()
+                if hopping and not tryTeleportNext() then
+                    hopping = false
+                    if HopBtn and HopBtn.Parent then
+                        HopBtn.Text = "⚠️ Server full — Tap to Retry Hop  v"
+                    end
+                end
+            end)
+        end))
+
+        local function startServerHop(mode)
+            if hopping then return end
+            hopping = true
+            pendingCandidates = {}
+            pendingIdx = 0
+            local modeTag = (mode == "LOW") and "Low-Pop" or ((mode == "HIGH") and "High-Pop" or "Random")
+            HopBtn.Text = M.fmtStr("⏳ Searching %s Servers...", modeTag)
+
+            task.spawn(function()
+                local sortOrder = (mode == "LOW") and "Asc" or "Desc"
+                local cursor = ""
+                local found = {}
+                local visited = Env.__YUI_HOPPED_JOBS or {}
+
+                for page = 1, 3 do
+                    local url = M.fmtStr(
+                        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+                        game.PlaceId, sortOrder, (cursor ~= "" and ("&cursor=" .. cursor) or "")
+                    )
+                    local raw = fetchUrlText(url)
+                    if not raw then break end
+                    local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+                    if not (okJ and type(decoded) == "table" and type(decoded.data) == "table") then break end
+                    for _, srv in ipairs(decoded.data) do
+                        local sid = srv and srv.id
+                        local pl = tonumber(srv and srv.playing) or 0
+                        local mx = tonumber(srv and srv.maxPlayers) or 0
+                        local minOpen = (mode == "HIGH") and 2 or 1
+                        if type(sid) == "string" and sid ~= "" and sid ~= game.JobId and pl > 0 and mx > 0 and (mx - pl) >= minOpen then
+                            if not visited[sid] then
+                                found[#found + 1] = {id = sid, playing = pl, maxPlayers = mx, ping = tonumber(srv.ping) or 999}
+                            end
+                        end
+                    end
+                    if #found >= 12 or not decoded.nextPageCursor or decoded.nextPageCursor == "" then
+                        break
+                    end
+                    cursor = tostring(decoded.nextPageCursor)
+                end
+
+                -- If all servers were previously visited, clear visited cache (except current JobId) and accept any valid server
+                if #found == 0 then
+                    Env.__YUI_HOPPED_JOBS = {[tostring(game.JobId)] = true}
+                    local url = M.fmtStr("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100", game.PlaceId, sortOrder)
+                    local raw = fetchUrlText(url)
+                    if raw then
+                        local okJ, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+                        if okJ and type(decoded) == "table" and type(decoded.data) == "table" then
+                            for _, srv in ipairs(decoded.data) do
+                                local sid = srv and srv.id
+                                local pl = tonumber(srv and srv.playing) or 0
+                                local mx = tonumber(srv and srv.maxPlayers) or 0
+                                if type(sid) == "string" and sid ~= "" and sid ~= game.JobId and pl > 0 and pl < mx then
+                                    found[#found + 1] = {id = sid, playing = pl, maxPlayers = mx, ping = tonumber(srv.ping) or 999}
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if #found > 0 then
+                    if mode == "LOW" then
+                        table.sort(found, function(a, b)
+                            if a.playing ~= b.playing then return a.playing < b.playing end
+                            return a.ping < b.ping
+                        end)
+                    elseif mode == "HIGH" then
+                        table.sort(found, function(a, b)
+                            if a.playing ~= b.playing then return a.playing > b.playing end
+                            return a.ping < b.ping
+                        end)
+                    else
+                        -- Fisher-Yates shuffle for true Random Active Server Hop
+                        for i = #found, 2, -1 do
+                            local j = math.random(1, i)
+                            found[i], found[j] = found[j], found[i]
+                        end
+                    end
+                    pendingCandidates = found
+                    pendingIdx = 0
+                    if not tryTeleportNext() then
+                        hopping = false
+                        if HopBtn and HopBtn.Parent then
+                            HopBtn.Text = "⚠️ Teleport failed — Tap to Retry  v"
+                        end
+                    end
+                else
+                    -- Graceful fallback when executor blocks Roblox Games API
+                    if HopBtn and HopBtn.Parent then
+                        HopBtn.Text = "🚀 Fallback Teleporting to New Server..."
+                    end
+                    local okF = pcall(function()
+                        Services.TeleportService:Teleport(game.PlaceId, Player)
+                    end)
+                    if not okF then
+                        hopping = false
+                        if HopBtn and HopBtn.Parent then
+                            HopBtn.Text = "⚠️ Server Hop Unavailable  v"
+                        end
+                    end
+                end
+            end)
+        end
+
+        bindSetTap(HopBtn, function()
+            Core.playMeowSFX()
+            if hopping then return end
+            hopDrawerOpen = not hopDrawerOpen
+            HopDrawer.Visible = hopDrawerOpen
+            HopBtn.Text = M.fmtStr("🌐 Server Hop (Random / Low-Pop / High-Pop)  %s", hopDrawerOpen and "^" or "v")
+        end)
+        bindSetTap(HopRandBtn, function()
+            Core.playMeowSFX()
+            startServerHop("RANDOM")
+        end)
+        bindSetTap(HopLowBtn, function()
+            Core.playMeowSFX()
+            startServerHop("LOW")
+        end)
+        bindSetTap(HopHighBtn, function()
+            Core.playMeowSFX()
+            startServerHop("HIGH")
+        end)
+    end
+
     local KillBtn = UILib.new("TextButton", {
         Size = UDim2.new(1, -6, 0, 30),
         BackgroundColor3 = Theme.Red,
@@ -10693,7 +11097,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         TextColor3 = Theme.Text,
         Font = Enum.Font.GothamBold,
         TextSize = 10,
-        LayoutOrder = 6,
+        LayoutOrder = 8,
         ZIndex = 4,
     }, Pages["Settings"])
     UILib.corner(KillBtn, UDim.new(0, 7))
