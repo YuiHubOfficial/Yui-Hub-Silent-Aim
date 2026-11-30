@@ -343,12 +343,11 @@ local DefaultConfig = {
     HideNameEnabled  = false,
     HideNameAlias    = "ANONYMOUS",
 
+    GunSafeDamageGuard    = true,
     GunFireRateEnabled    = false,
     GunFireRateValue      = 2400,
     GunBulletSpeedEnabled = false,
     GunBulletSpeedValue   = 5000,
-    GunRangeEnabled       = false,
-    GunRangeValue         = math.huge,
 
     VehicleESPSkipOwn     = true,
 
@@ -3054,17 +3053,16 @@ do
         burstcooldown = true, burstdelay = true,
     }
 
-    local SPEED_KEY_SET = {
+    local ROCKET_SPEED_KEY_SET = {
+        velocity = true, rocketspeed = true, rocketvelocity = true,
+        missilespeed = true, missilevelocity = true, torpedospeed = true,
+    }
+
+    local ALL_SPEED_KEY_SET = {
         bulletspeed = true, projectilespeed = true, projectilevelocity = true,
         muzzlevelocity = true, shellspeed = true, velocity = true,
         rocketspeed = true, rocketvelocity = true,
         missilespeed = true, missilevelocity = true, torpedospeed = true,
-    }
-
-    local RANGE_KEY_SET = {
-        distance = true, range = true, maxrange = true, maxdistance = true,
-        bulletdistance = true, bulletrange = true,
-        rocketrange = true, missilerange = true, torpedorange = true,
     }
 
     function GunMods.getFireRates()
@@ -3102,18 +3100,7 @@ do
         return M.max(1, raw)
     end
 
-    function GunMods.getEffRange()
-        if not Config.GunRangeEnabled then
-            return nil
-        end
-        local raw = tonumber(Config.GunRangeValue)
-        if raw == nil or raw ~= raw then raw = M.huge end
-        if raw == M.huge or raw >= 1e6 then
-            return 1e6
-        end
-        return M.max(1, raw)
-    end
-
+    -- Server-validated ActiveCast BulletSpeed cap (prevents 0-damage travel-time rejections on Tanks & Vehicles)
     function GunMods.resolveSafeCastSpeed(myVeh, origSpeed)
         if not (Config.Active and Config.GunBulletSpeedEnabled) then
             return nil
@@ -3121,11 +3108,37 @@ do
         local desired = GunMods.getEffSpeed()
         if not desired then return nil end
         local base = (type(origSpeed) == "number" and origSpeed > 1) and origSpeed or 2000
-        local target = M.max(base, desired)
-        if target <= base + 1 then
+        if not Config.GunSafeDamageGuard then
+            local target = M.max(base, desired)
+            return (target > base + 1) and target or nil
+        end
+        local maxMult = 1.12
+        local profiles = myVeh and VehWeaponProfiles[myVeh]
+        if type(profiles) == "table" and #profiles > 0 then
+            local bestDiff, bestKind = M.huge, nil
+            for i = 1, #profiles do
+                local pr = profiles[i]
+                if pr.origSpeed and pr.origSpeed > 1 then
+                    local diff = M.abs(pr.origSpeed - base)
+                    if diff < bestDiff then
+                        bestDiff = diff
+                        bestKind = pr.wKind
+                    end
+                end
+            end
+            if bestKind == "mg" and bestDiff <= 150 then
+                maxMult = 1.25
+            elseif bestKind == "explosive" then
+                maxMult = 1.12
+            elseif bestKind == "rocket" then
+                maxMult = 1.15
+            end
+        end
+        local capped = M.min(M.max(base, desired), base * maxMult)
+        if capped <= base + 1 then
             return nil
         end
-        return target
+        return capped
     end
 
     local function isSafeTable(tbl)
@@ -3234,10 +3247,9 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif SPEED_KEY_SET[kl] then
+        elseif (Config.GunSafeDamageGuard and wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl])
+            or ((not Config.GunSafeDamageGuard) and ALL_SPEED_KEY_SET[kl]) then
             return "speed", "speed"
-        elseif RANGE_KEY_SET[kl] then
-            return "range", "range"
         end
         return nil, nil
     end
@@ -3266,6 +3278,17 @@ do
                 end
             end
             local effDelay = M.max(0.008, M.min(origDelay, desiredDelay))
+            if Config.GunSafeDamageGuard then
+                local minValidDelay
+                if wKind == "explosive" then
+                    minValidDelay = M.max(origDelay / 1.18, M.min(origDelay, 0.05))
+                elseif wKind == "rocket" then
+                    minValidDelay = M.max(origDelay / 1.18, M.min(origDelay, 0.08))
+                else
+                    minValidDelay = M.max(origDelay / 1.45, M.min(origDelay, 0.015))
+                end
+                effDelay = M.max(effDelay, minValidDelay)
+            end
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
@@ -3273,11 +3296,9 @@ do
             if not Config.GunBulletSpeedEnabled then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            return M.max(origVal, eff)
-        elseif cat == "range" then
-            if not Config.GunRangeEnabled then return nil end
-            local eff = GunMods.getEffRange()
-            if not eff then return nil end
+            if Config.GunSafeDamageGuard then
+                return M.min(M.max(origVal, eff), origVal * 1.15)
+            end
             return M.max(origVal, eff)
         end
         return nil
@@ -3407,7 +3428,7 @@ do
     end
 
     function GunMods.hasAnyMod()
-        return Config.GunFireRateEnabled or Config.GunBulletSpeedEnabled or Config.GunRangeEnabled
+        return Config.GunFireRateEnabled or Config.GunBulletSpeedEnabled
     end
 
     function GunMods.hasAnyTableMod()
@@ -3458,7 +3479,7 @@ do
 
     function GunMods.restoreAll()
         vehModOpGen += 1
-        for _, cat in ipairs({"firerate", "speed", "range"}) do
+        for _, cat in ipairs({"firerate", "speed"}) do
             GunMods.restoreCategory(cat)
         end
     end
@@ -3543,16 +3564,16 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v21 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v22 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
-            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s) Speed=%s(%s) Range=%s(%s)",
+            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | Guard=%s FireRate=%s(%s) Speed=%s(%s)",
                 Core.ExecutorName, tostring(type(hookfunction) == "function"),
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
+                tostring(Config.GunSafeDamageGuard),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
-                tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue),
-                tostring(Config.GunRangeEnabled), formatFovValue(Config.GunRangeValue)))
+                tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue)))
             addLine(M.fmtStr("VehMods: tracked=%d patchedKeys=%d | SilentAim=%s AutoTurret=%s | RocketRedir=%d",
                 ModStats.tablesTracked, ModStats.keysPatched,
                 tostring(Env.sneeky_silent_aim), tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects))
@@ -5051,11 +5072,25 @@ local function setupWarTycoonBulletHook()
         end
         inAcHandler = true
 
-        local effSpeed = GunMods.getEffSpeed and GunMods.getEffSpeed() or nil
-        local effRange = GunMods.getEffRange and GunMods.getEffRange() or nil
-        local estDt = M.clamp(lastCombatDt, 0.004, 0.06)
-        local maxRayVel = 13500 / M.max(estDt, 0.016)
-        local safeEffSpeed = effSpeed and M.clamp(effSpeed, 1, maxRayVel) or nil
+        local myVehNow = getLocalVehicleAndSeat()
+        local isVehicleOrTurretShot = (myVehNow ~= nil)
+        if not isVehicleOrTurretShot then
+            for _, tm in ipairs(getLocalTycoonTurrets(false)) do
+                if tm and tm.Parent then
+                    local okP, tCF = pcall(tm.GetPivot, tm)
+                    if okP and tCF and (origin - tCF.Position).Magnitude <= 120 then
+                        isVehicleOrTurretShot = true
+                        break
+                    end
+                end
+            end
+        end
+        local origCastSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
+            or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
+            or nil
+        local validCastSpeed = (isVehicleOrTurretShot and GunMods.resolveSafeCastSpeed)
+            and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
+            or nil
 
         local getter = Env.__YUI_SILENT_GET_TARGET
         local okG, c, _, cChar, cPlr, cMode, cVeh = false, nil, nil, nil, nil, nil, nil
@@ -5069,10 +5104,14 @@ local function setupWarTycoonBulletHook()
                 pcall(function() c.CanQuery = true end)
             end
 
-            -- Sneaky-style instant bullet redirect (dir = c.Position - origin, velocity = dir.Unit * 9e9)
+            -- Infantry: Sneaky-style instant 9e9 redirect; Vehicles/Tanks: server-safe speed so tank shells deal 100% real damage
             local dirVec = c.Position - origin
             local unitDir = dirVec.Magnitude > 0.001 and dirVec.Unit or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
-            local initVel = (type(velocity) == "number") and 9e9 or (unitDir * 9e9)
+            local shotSpeed = 9e9
+            if isVehicleOrTurretShot and Config.GunSafeDamageGuard then
+                shotSpeed = validCastSpeed or origCastSpeed or 2500
+            end
+            local initVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
 
             local useWallbang = (Env.sneeky_wallbang == true)
             local targetParams, pierceFn = nil, nil
@@ -5146,51 +5185,14 @@ local function setupWarTycoonBulletHook()
             return oldFn(caster, origin, dirVec, initVel, castDataPacket, ...)
         end
 
-        local myVehNow = getLocalVehicleAndSeat()
-        local isVehicleOrTurretShot = (myVehNow ~= nil)
-        if not isVehicleOrTurretShot then
-            for _, tm in ipairs(getLocalTycoonTurrets(false)) do
-                if tm and tm.Parent then
-                    local okP, tCF = pcall(tm.GetPivot, tm)
-                    if okP and tCF and (origin - tCF.Position).Magnitude <= 120 then
-                        isVehicleOrTurretShot = true
-                        break
-                    end
-                end
-            end
-        end
-        local origCastSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
-            or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
-            or nil
-        local validCastSpeed = (isVehicleOrTurretShot and GunMods.resolveSafeCastSpeed)
-            and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
-            or nil
-        if Config.Active and isVehicleOrTurretShot and (validCastSpeed or effRange) then
-            local hasOrigMaxDist, origMaxDist = false, nil
-            if type(castDataPacket) == "table" and effRange then
-                hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
-                pcall(function() if hasOrigMaxDist then castDataPacket.MaxDistance = effRange end end)
-            end
-            local launchVel = velocity
-            if validCastSpeed then
-                local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
-                    or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
-                    or Vector3.new(0, 0, -1)
-                launchVel = (type(velocity) == "number") and validCastSpeed or (dirUnit * validCastSpeed)
-            end
+        if Config.Active and isVehicleOrTurretShot and validCastSpeed then
+            local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
+                or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
+                or Vector3.new(0, 0, -1)
+            local launchVel = (type(velocity) == "number") and validCastSpeed or (dirUnit * validCastSpeed)
             local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
-            if type(castDataPacket) == "table" and effRange and hasOrigMaxDist then
-                pcall(function() castDataPacket.MaxDistance = origMaxDist end)
-            end
             inAcHandler = false
             if okCast then
-                if effRange and type(castObj) == "table" then
-                    pcall(function()
-                        if type(castObj.RayInfo) == "table" then
-                            castObj.RayInfo.MaxDistance = effRange
-                        end
-                    end)
-                end
                 return castObj
             end
             return oldFn(caster, origin, direction, launchVel, castDataPacket, ...)
@@ -7705,33 +7707,51 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end)
 
-    -- Vehicles Tab (Clean: ONLY Fire Rate, Bullet Speed, Max Range, Revert & Live Dump)
+    -- Vehicles Tab (Clean: Server-Safe Damage Guard, Fire Rate, Bullet Speed, Revert & Live Dump)
     do
         local G = Pages["Vehicles"]
         addStatusCard(
             G,
             1,
             "🚜 Vehicle, Tank, Heli, Ship, Sub & Minigun Mods",
-            "Fire Rate · Bullet Speed · Max Range (100% real dmg & instant revert on all vehicles)",
+            "Fire Rate · Bullet Speed (Server-Safe Damage Guard prevents 0-damage rejections)",
             Theme.CyberCyan
         )
 
         addToggleCard(
             G, 2,
+            "🛡️ Server-Safe Damage Guard (Anti-Zero-Dmg)",
+            "ON: Keeps Tank FireRate & BulletSpeed inside server tolerance so shots deal real damage",
+            "GunSafeDamageGuard",
+            function() return Config.GunSafeDamageGuard end,
+            function(v)
+                Config.GunSafeDamageGuard = v
+                if GunMods.hasAnyMod() then
+                    task.spawn(function()
+                        GunMods.restoreAll()
+                        GunMods.applyAll()
+                    end)
+                end
+            end,
+            "Vehicles", 10
+        )
+
+        addToggleCard(
+            G, 3,
             "🔥 Vehicle Fire Rate (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
-            "Real-damage RPM boost on ALL vehicles & tanks (1.22x explosive · 2.5x MG/Minigun)",
+            "Real-damage RPM boost on ALL vehicles & tanks (1.18x explosive · 1.45x MG/Minigun)",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
                 Config.GunFireRateEnabled = v
                 if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "firerate") end
             end,
-            "Vehicles", 25
+            "Vehicles", 45
         )
         addInputCard(
-            G, 3,
+            G, 4,
             "⚡ Fire Rate Value (0 - inf)",
-            "Default 2400 RPM (never slows fast Miniguns; try 1200, 3000, or inf)",
+            "Default 2400 RPM (auto-clamped to server-safe ceiling when Damage Guard is ON)",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -7744,11 +7764,11 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 65
+            "Vehicles", 85
         )
 
         addToggleCard(
-            G, 4,
+            G, 5,
             "🚀 Bullet Speed (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
             "Accelerates shells, bullets, rockets & missiles via ActiveCast (instant revert)",
             "GunBulletSpeedEnabled",
@@ -7757,12 +7777,12 @@ local function buildPlainHubUI(onRefresh, onKill)
                 Config.GunBulletSpeedEnabled = v
                 if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "speed") end
             end,
-            "Vehicles", 115
+            "Vehicles", 135
         )
         addInputCard(
-            G, 5,
+            G, 6,
             "💨 Bullet Speed Value (0 - inf)",
-            "Type projectile speed (e.g. 5000 or inf)",
+            "Type projectile speed (auto-clamped to server-safe ceiling when Damage Guard is ON)",
             "GunBulletSpeedValue",
             function() return formatFovValue(Config.GunBulletSpeedValue) end,
             "5000 or inf",
@@ -7775,38 +7795,7 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 155
-        )
-
-        addToggleCard(
-            G, 6,
-            "📡 Max Range Override (Turrets / Cannons / Missiles / Torpedoes)",
-            "Extends max travel range on all vehicle weapons (instant revert)",
-            "GunRangeEnabled",
-            function() return Config.GunRangeEnabled end,
-            function(v)
-                Config.GunRangeEnabled = v
-                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "range") end
-            end,
-            "Vehicles", 205
-        )
-        addInputCard(
-            G, 7,
-            "📏 Vehicle Weapon Range (0 - inf)",
-            "Type max range (e.g. 10000 or inf)",
-            "GunRangeValue",
-            function() return formatFovValue(Config.GunRangeValue) end,
-            "inf",
-            function(raw)
-                local parsed = parseFovInput(raw)
-                if parsed ~= nil then
-                    Config.GunRangeValue = parsed
-                    if Config.GunRangeEnabled then task.spawn(GunMods.applyAll) end
-                    return true
-                end
-                return false
-            end,
-            "Vehicles", 245
+            "Vehicles", 175
         )
 
         local RevertBtn = UILib.new("TextButton", {
@@ -7816,7 +7805,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             TextColor3 = Theme.SakuraSoft,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
-            LayoutOrder = 8,
+            LayoutOrder = 7,
             ZIndex = 4,
         }, G)
         UILib.corner(RevertBtn, UDim.new(0, 7))
@@ -7826,8 +7815,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             Core.playMeowSFX()
             Config.GunFireRateEnabled = false
             Config.GunBulletSpeedEnabled = false
-            Config.GunRangeEnabled = false
-            for _, k in ipairs({"GunFireRateEnabled", "GunBulletSpeedEnabled", "GunRangeEnabled"}) do
+            for _, k in ipairs({"GunFireRateEnabled", "GunBulletSpeedEnabled"}) do
                 notifySync(k)
             end
             task.spawn(GunMods.restoreAll)
@@ -8000,8 +7988,12 @@ local function buildPlainHubUI(onRefresh, onKill)
                 DumpScroll.CanvasPosition = Vector2.new(0, 0)
                 DumpTitle.Text = copied and "✅ Copied! (Or Select All & Copy below)"
                     or (saved and "💾 Saved yui_wt_dump.txt · Select All & Copy below" or "👆 Long-Press Box -> Select All -> Copy")
-                DumpModal.Visible = true
+            else
+                lastDumpText = "Dump Error: " .. tostring(dumpTxt)
+                DumpBox.Text = lastDumpText
+                DumpTitle.Text = "⚠️ Dump Error (Tap Select All to copy)"
             end
+            DumpModal.Visible = true
         end)
     end
 
