@@ -3669,19 +3669,13 @@ do
     end
 
     function GunMods.sanitizeAscii(text, singleLine)
-        local s = tostring(text or ""):gsub("
-", "
-"):gsub("
-", "
-"):gsub("	", " ")
+        local s = tostring(text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", " ")
         if singleLine then
-            s = s:gsub("
-+", " || ")
-            s = s:gsub("[^-V]", "")
+            s = s:gsub("\n+", " || ")
+            s = s:gsub("[^\32-\126]", "")
             s = s:gsub("%s+", " ")
         else
-            s = s:gsub("[^-V
-]", "")
+            s = s:gsub("[^\32-\126\n]", "")
         end
         return s
     end
@@ -3818,8 +3812,7 @@ do
             end
         end)
 
-        local text = GunMods.sanitizeAscii(table.concat(out, "
-"), false)
+        local text = GunMods.sanitizeAscii(table.concat(out, "\n"), false)
         local compactText = GunMods.sanitizeAscii(table.concat(compactParts, " || "), true)
         local copied, verified, usedOneLine = GunMods.tryCopyToClipboard(text, false)
         local saved = false
@@ -3828,8 +3821,7 @@ do
         end
         print(text)
         if type(rconsoleprint) == "function" then
-            pcall(rconsoleprint, text .. "
-")
+            pcall(rconsoleprint, text .. "\n")
         end
         return text, compactText, copied, verified, usedOneLine, saved
     end
