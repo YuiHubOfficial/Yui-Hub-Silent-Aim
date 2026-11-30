@@ -362,6 +362,7 @@ local DefaultConfig = {
 
     FlyEnabled       = false,
     FlySpeed         = 80,
+    NoFallDamage     = true,
     WalkOnWater      = false,
     WalkSpeedEnabled = false,
     WalkSpeedValue   = 100,
@@ -372,6 +373,7 @@ local DefaultConfig = {
 
 local Config = {}
 for k, v in pairs(DefaultConfig) do Config[k] = v end
+local Visuals, Telemetry, Perf
 
 local Runtime = {
     Gen               = 1,
@@ -3625,7 +3627,7 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v26 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v27 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -3961,45 +3963,8 @@ local function evaluateEnemyExposure(origin, aimPart, targetChar, entry, allowMa
 end
 
 local function isVisible(part, origin)
-    local char = Player.Character
-    if not (char and part) then
-        return false, nil
-    end
-
-    local gs = workspace:FindFirstChild("Game Systems")
-    local lps = workspace:FindFirstChild("LocalPartStorage")
-    local filter = {char}
-    if lps then filter[#filter + 1] = lps end
-    if gs then
-        for _, childName in ipairs({
-            "ACS_WorkSpace",
-            "Boat Workspace",
-            "Tank Workspace",
-            "Vehicle Workspace",
-            "Helicopter Workspace",
-            "Hovercraft Workspace",
-            "Plane Workspace",
-            "Gunship Workspace",
-            "Submarine Workspace",
-            "FireDamage",
-        }) do
-            local sub = gs:FindFirstChild(childName)
-            if sub then filter[#filter + 1] = sub end
-        end
-    end
-    rp.FilterDescendantsInstances = filter
-
-    local dir = part.Position - origin
-    local result = workspace:Raycast(origin, dir, rp)
-    if not result then
-        return true, nil
-    end
-
-    if result.Instance:IsDescendantOf(part.Parent) then
-        return true, result.Instance
-    end
-
-    return false, result.Instance
+    local okVis = evaluateEnemyExposure(origin, part, part and part.Parent, nil, false)
+    return okVis
 end
 
 local lastVpX, lastVpY, cachedCenterVec = -1, -1, Vector2.new(0, 0)
@@ -4032,70 +3997,252 @@ local function isBlockedByEnemyBaseShield(origin, targetPos, targetChar)
     return sHit ~= nil and isActiveBaseShieldBarrier(sHit.Instance) and (not targetChar or not sHit.Instance:IsDescendantOf(targetChar))
 end
 
--- Exact Sneaky Silent Aim getTarget (plus Wallbang, Base Shield filter, inf FOV & Tank range priority)
-local function getTarget(origin, forVehicle)
-    if not Config.Active or not Env.sneeky_silent_aim then
-        return nil, nil, nil, nil
+local function getEnemyVehicleModel(char, entry)
+    if not (char and char.Parent) then return nil end
+    local hum = (entry and entry.hum and entry.hum.Parent == char and entry.hum) or char:FindFirstChildOfClass("Humanoid")
+    local seat = hum and hum.SeatPart
+    if seat and seat:IsA("BasePart") then
+        local veh = getVehicleModelFromPart(seat, char)
+        if veh then return veh end
+    end
+    if char.Parent and char.Parent ~= workspace then
+        local veh = getVehicleModelFromPart(char.Parent, char)
+        if veh then return veh end
+    end
+    local root = (entry and entry.root and entry.root.Parent == char and entry.root) or char:FindFirstChild("HumanoidRootPart")
+    if root then
+        local okW, rPart = pcall(root.GetRootPart, root)
+        if okW and rPart and rPart ~= root and not rPart:IsDescendantOf(char) then
+            local veh = getVehicleModelFromPart(rPart, char)
+            if veh then return veh end
+        end
+    end
+    return nil
+end
+
+-- Resolves whether to headshot enemy directly (on foot, penetrable vehicle window, or Wallbang ON)
+-- or hit the enemy's vehicle/plane/heli first (solid armor when Wallbang is OFF).
+local function resolveTargetHitMode(origin, headPart, targetChar, entry)
+    local localChar = Player.Character
+    if not (localChar and headPart and headPart.Parent) then
+        return false, nil, nil, nil, false
+    end
+
+    local enemyVeh = getEnemyVehicleModel(targetChar, entry)
+
+    -- Wallbang ON: always pierce straight to Head (ignores walls, armor, vehicles, planes, helis)
+    if Env.sneeky_wallbang then
+        return true, headPart, "HEAD", enemyVeh, true
+    end
+
+    local targetPos = headPart.Position
+    local dirVec = targetPos - origin
+    local dist = dirVec.Magnitude
+    if dist <= 0.05 then
+        return true, headPart, "HEAD", enemyVeh, false
+    end
+    local unitDir = dirVec / dist
+
+    if Env.sneeky_wallcheck and isBlockedByEnemyBaseShield(origin, targetPos, targetChar) then
+        return false, nil, nil, nil, false
+    end
+
+    refreshRayFilter(localChar)
+
+    -- Enemy inside a vehicle / plane / heli / boat / tank
+    if enemyVeh then
+        local curOrigin = origin
+        local passedWindow = false
+        for _ = 1, 14 do
+            if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+                return true, headPart, "HEAD", enemyVeh, passedWindow
+            end
+            local hit = raycastInfinite(curOrigin, targetPos, rp)
+            if not hit or (targetChar and hit.Instance:IsDescendantOf(targetChar)) then
+                return true, headPart, "HEAD", enemyVeh, passedWindow
+            end
+            if isActiveBaseShieldBarrier(hit.Instance) then
+                if Env.sneeky_wallcheck then
+                    return false, nil, nil, nil, false
+                end
+                curOrigin = hit.Position + unitDir * 0.15
+                continue
+            end
+            local inVeh = isHitOnSeatedVehicle(hit.Instance, targetChar, enemyVeh)
+            if isWindowOrPassPart(hit.Instance, inVeh) then
+                if inVeh then passedWindow = true end
+                curOrigin = hit.Position + unitDir * 0.12
+            elseif inVeh then
+                -- Solid vehicle armor blocking the enemy's head -> hit the vehicle first!
+                return true, hit.Instance, "VEHICLE", enemyVeh, false
+            else
+                -- Map wall in front of the vehicle
+                if Env.sneeky_wallcheck then
+                    return false, nil, nil, nil, false
+                end
+                -- Wallcheck OFF: check the vehicle hull itself (penetrable window -> Head, solid armor -> Vehicle)
+                local vehOnlyParams = RaycastParams.new()
+                vehOnlyParams.FilterType = Enum.RaycastFilterType.Include
+                vehOnlyParams.FilterDescendantsInstances = targetChar and {enemyVeh, targetChar} or {enemyVeh}
+                vehOnlyParams.IgnoreWater = true
+                local vOrigin = origin
+                local vWin = false
+                for _ = 1, 12 do
+                    if (targetPos - vOrigin):Dot(unitDir) <= 0.1 then
+                        return true, headPart, "HEAD", enemyVeh, vWin
+                    end
+                    local vHit = raycastInfinite(vOrigin, targetPos, vehOnlyParams)
+                    if not vHit or (targetChar and vHit.Instance:IsDescendantOf(targetChar)) then
+                        return true, headPart, "HEAD", enemyVeh, vWin
+                    end
+                    if isWindowOrPassPart(vHit.Instance, true) then
+                        vWin = true
+                        vOrigin = vHit.Position + unitDir * 0.12
+                    else
+                        return true, vHit.Instance, "VEHICLE", enemyVeh, false
+                    end
+                end
+                return true, headPart, "HEAD", enemyVeh, vWin
+            end
+        end
+        return true, headPart, "HEAD", enemyVeh, passedWindow
+    end
+
+    -- Enemy on foot: ALWAYS Headshot
+    if not Env.sneeky_wallcheck then
+        return true, headPart, "HEAD", nil, false
+    end
+
+    local curOrigin = origin
+    local passedWindow = false
+    for _ = 1, 10 do
+        if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
+            return true, headPart, "HEAD", nil, passedWindow
+        end
+        local hit = raycastInfinite(curOrigin, targetPos, rp)
+        if not hit or (targetChar and hit.Instance:IsDescendantOf(targetChar)) then
+            return true, headPart, "HEAD", nil, passedWindow
+        end
+        if isActiveBaseShieldBarrier(hit.Instance) then
+            return false, nil, nil, nil, false
+        end
+        if isWindowOrPassPart(hit.Instance, false) then
+            passedWindow = true
+            curOrigin = hit.Position + unitDir * 0.12
+        else
+            return false, nil, nil, nil, false
+        end
+    end
+    return true, headPart, "HEAD", nil, passedWindow
+end
+
+-- Unified Target Selector:
+--   - Reliable FOV detection (checks pos.Z > 0 + circle distance, never misses edge-of-screen enemies)
+--   - Camera-clip fallback (retries visibility from Head/Muzzle if 3rd-person camera is clipped against a wall)
+--   - Always Headshot on foot or through penetrable vehicle windows / Wallbang ON
+--   - Hits vehicle first if enemy is enclosed behind solid armor (Wallbang OFF)
+--   - Can be called independently by AI Turret Auto-Aim (bypassSilentCheck = true) even when Silent Aim is OFF
+local function getTarget(origin, forVehicle, bypassSilentCheck)
+    if not Config.Active then
+        return nil, nil, nil, nil, nil, nil, false
+    end
+    if not bypassSilentCheck and not Env.sneeky_silent_aim then
+        return nil, nil, nil, nil, nil, nil, false
     end
 
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil, nil, nil, nil
+        return nil, nil, nil, nil, nil, nil, false
     end
-    origin = origin or cam.CFrame.Position
+    local camPos = cam.CFrame.Position
+    origin = origin or camPos
+
+    local myEntry = PlayerCache[Player]
+    local myHead = myEntry and myEntry.head and myEntry.head.Parent and myEntry.head or (Player.Character and Player.Character:FindFirstChild("Head"))
+    local fallbackOrigin = (myHead and myHead.Position) or origin
 
     local fovSize = tonumber(Env.sneeky_fov_size) or 140
     local isInfFov = (fovSize == math.huge or fovSize >= 1e9)
     local maxFovDist = isInfFov and math.huge or fovSize
-    local cPart, cScore = nil, math.huge
-    local cChar, cPlr = nil, nil
     local screenRef = getAimScreenCenter(cam)
-    local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
     local inVehicle = forVehicle or (getLocalVehicleAndSeat() ~= nil)
+
+    local cPart, cScore = nil, math.huge
+    local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
 
     for _, player in next, Players:GetPlayers() do
         if player == Player then continue end
 
-        local char = player.Character
-        if not char or char:FindFirstChildOfClass("ForceField") or (char:FindFirstChild("Humanoid") and char.Humanoid.Health <= 0) then continue end
+        local entry = PlayerCache[player]
+        local char = (entry and entry.char and entry.char.Parent) and entry.char or player.Character
+        if not (char and char.Parent) then continue end
 
-        local tPart = char:FindFirstChild("Head") or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
-        if not tPart then continue end
+        local hum = (entry and entry.hum and entry.hum.Parent == char) and entry.hum or char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then continue end
+        if (entry and entry.ff) or isPlayerShielded(player, char, hum) then continue end
 
-        local pos, onScreen = cam:WorldToViewportPoint(tPart.Position)
-        if not onScreen then continue end
+        -- Always prioritize Head for guaranteed headshots
+        local headPart = (entry and entry.head and entry.head.Parent == char) and entry.head or char:FindFirstChild("Head")
+        if not headPart then
+            headPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+        end
+        if not (headPart and headPart.Parent) then continue end
 
-        local screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
-        if screenDist > maxFovDist then continue end
-
-        if doWallcheck then
-            if isBlockedByEnemyBaseShield(origin, tPart.Position, char) then continue end
-            local v, nTPart = isVisible(tPart, origin)
-            if not v then
-                local bodyPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
-                if not bodyPart then continue end
-                v, nTPart = isVisible(bodyPart, origin)
-                if not v then continue end
+        local pos = cam:WorldToViewportPoint(headPart.Position)
+        local screenDist
+        if pos.Z <= 0 then
+            -- Behind camera: only allow for 360-degree AI Turret Auto-Aim when FOV is inf
+            if not (bypassSilentCheck and forVehicle and isInfFov) then
+                continue
             end
-            if nTPart then tPart = nTPart end
+            screenDist = 10000 + (headPart.Position - origin).Magnitude
+        else
+            screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+            if not isInfFov and screenDist > maxFovDist then
+                -- Also check HumanoidRootPart inside FOV circle so close/tall targets whose head is barely outside edge still lock onto Head
+                local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
+                local rootInFov = false
+                if rootPart and rootPart.Parent then
+                    local rPos = cam:WorldToViewportPoint(rootPart.Position)
+                    if rPos.Z > 0 then
+                        local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
+                        if rDist <= maxFovDist then
+                            screenDist = rDist
+                            rootInFov = true
+                        end
+                    end
+                end
+                if not rootInFov then
+                    continue
+                end
+            end
         end
 
-        -- Inside tanks/vehicles: prioritize targets inside weapon range (<= 3400 studs) so turret doesn't lock unreachable enemies
-        local worldDist = (tPart.Position - origin).Magnitude
-        local score = screenDist
+        local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
+        if not okHit and (fallbackOrigin - origin).Magnitude > 0.5 then
+            -- Fallback if camera origin was clipped against a wall behind the player
+            okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin, headPart, char, entry)
+        end
+        if not okHit or not hitPart then continue end
+
+        local worldDist = (hitPart.Position - origin).Magnitude
+        local score = isInfFov and worldDist or screenDist
         if inVehicle and worldDist > 3400 then
-            score = screenDist + 100000 + worldDist
+            score = score + 100000 + worldDist
         end
 
         if score < cScore then
-            cPart = tPart
+            cPart = hitPart
             cScore = score
             cChar = char
             cPlr = player
+            cMode = hitMode
+            cVeh = hitVeh
+            cPierceWin = pierceWin
         end
     end
 
-    return cPart, nil, cChar, cPlr
+    return cPart, nil, cChar, cPlr, cMode, cVeh, cPierceWin
 end
 
 Env.__YUI_SILENT_GET_TARGET = getTarget
@@ -4193,11 +4340,16 @@ function DrawLib.new(sFOV, tFunc, mCenter)
             end
 
             if self.line then
-                local c, cpos = self.func(cam.CFrame.Position)
+                local inVeh = (getLocalVehicleAndSeat() ~= nil)
+                local previewAllowed = Env.sneeky_silent_aim or (Env.sneeky_legacy_mm and inVeh)
+                local c, cpos = nil, nil
+                if previewAllowed then
+                    c, cpos = self.func(cam.CFrame.Position, inVeh, not Env.sneeky_silent_aim)
+                end
                 if c or cpos then
                     local worldPos = cpos or (c.ClassName == "Model" and c:GetPivot().Position or c.Position)
-                    local p3d, onScreen = worldToScreenInf(cam, worldPos)
-                    if onScreen then
+                    local p3d = cam:WorldToViewportPoint(worldPos)
+                    if p3d.Z > 0 then
                         if (not self.line.Visible)
                             or M.abs(p3d.X - self.lastToX) >= 0.5 or M.abs(p3d.Y - self.lastToY) >= 0.5
                             or M.abs(pos.X - self.lastFromX) >= 0.5 or M.abs(pos.Y - self.lastFromY) >= 0.5 then
@@ -4362,6 +4514,8 @@ local function updateVehicleAimState()
 
     LiveHookRefs.active = (Config.Active == true)
     LiveHookRefs.silentAim = (Env.sneeky_silent_aim == true)
+    LiveHookRefs.autoTurret = (Env.sneeky_legacy_mm == true)
+    LiveHookRefs.noFallDamage = (Config.NoFallDamage == true)
     LiveHookRefs.cam = cam
     LiveHookRefs.camPos = (cam and cam.CFrame.Position) or Vector3.zero
     LiveHookRefs.mrX = mouseLoc.X
@@ -4401,9 +4555,11 @@ local function updateVehicleAimState()
         LiveHookRefs.scY = sc.Y
     end
 
-    if not (Config.Active and Env.sneeky_silent_aim and cam) then
+    -- Independent AI Turret Auto-Aim: ONLY checks Env.sneeky_legacy_mm (NOT tied to Silent Aim!)
+    if not (Config.Active and Env.sneeky_legacy_mm and cam) then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
+        LiveHookRefs.allowMouseAim = false
         LiveHookRefs.hasRocketTarget = false
         return
     end
@@ -4429,7 +4585,8 @@ local function updateVehicleAimState()
         LiveHookRefs.hasRocketTarget = false
         return
     end
-    local cPart, _, _, cPlr = getter(originPos, true)
+    -- Pass bypassSilentCheck = true so AI Turret Auto-Aim works even when Silent Aim is OFF
+    local cPart, _, _, cPlr, cMode, cVeh = getter(originPos, true, true)
     if not (cPart and cPart.Parent) then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
@@ -4438,12 +4595,24 @@ local function updateVehicleAimState()
         return
     end
     local entry = cPlr and PlayerCache[cPlr] or nil
-    -- AI Predictive Tank Turret Auto-Aim: tracks enemy speed, direction, acceleration & own-vehicle velocity
+
+    -- AI Speed & Range Future Position Predictor
     local targetPos = cPart.Position
     local targetVel = getPredictedPartPos(cPart, entry, 1) - targetPos
+    if cMode == "VEHICLE" and cPart:IsA("BasePart") then
+        local partVel = cPart.AssemblyLinearVelocity
+        if partVel.Magnitude > targetVel.Magnitude then
+            targetVel = partVel
+        end
+    end
+    local targetSpeed = targetVel.Magnitude
     local targetAccel = (entry and entry.obsAccel) or Vector3.zero
     local myVehVel = (mySeat and mySeat:IsA("BasePart")) and mySeat.AssemblyLinearVelocity or Vector3.zero
     local relVel = targetVel - myVehVel * 0.25
+
+    -- Adaptive AI acceleration weight based on enemy speed (smooth high-speed planes/helis/tanks vs strafing infantry)
+    local accelWeight = (targetSpeed > 35) and 0.55 or ((targetSpeed > 12) and 0.30 or 0.08)
+
     local projSpeed, shellDrop = 2200, 0.025
     if GunMods.getVehicleBaseSpeed then
         projSpeed, shellDrop = GunMods.getVehicleBaseSpeed(myVeh)
@@ -4453,23 +4622,26 @@ local function updateVehicleAimState()
         if boosted then projSpeed = boosted end
     end
     local dist = (targetPos - originPos).Magnitude
-    local tPred = M.clamp(dist / M.max(projSpeed, 400), 0.005, 1.25)
-    for _ = 1, 6 do
-        local futurePos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * 0.40)
-        local nextT = M.clamp((futurePos - originPos).Magnitude / M.max(projSpeed, 400), 0.005, 1.25)
-        if M.abs(nextT - tPred) < 0.0015 then
+    -- Add small network latency compensation proportional to ping
+    local pingComp = M.clamp((Telemetry and Telemetry.livePing or 0) * 0.0005, 0, 0.08)
+    local tPred = M.clamp(dist / M.max(projSpeed, 400) + pingComp, 0.004, 1.60)
+    for _ = 1, 8 do
+        local futurePos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * accelWeight)
+        local nextT = M.clamp((futurePos - originPos).Magnitude / M.max(projSpeed, 400) + pingComp, 0.004, 1.60)
+        if M.abs(nextT - tPred) < 0.001 then
             tPred = nextT
             break
         end
         tPred = nextT
     end
+    -- Ballistic drop compensation scaled by range/time-of-flight
     local dropComp = Vector3.new(0, 0.5 * (workspace.Gravity * (shellDrop or 0.025)) * tPred * tPred, 0)
-    local predPos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * 0.40) + dropComp
+    local predPos = targetPos + relVel * tPred + targetAccel * (0.5 * tPred * tPred * accelWeight) + dropComp
     local effRocketSpeed = Config.GunBulletSpeedEnabled and M.min(M.max(500, GunMods.getEffSpeed() or 500), 575) or 500
     local grav = Vector3.new(0, -workspace.Gravity * 0.15, 0)
     local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
 
-    -- Auto-aim turrets on ALL Vehicles, Tanks, Helis, Planes, Ships, Submarines, Miniguns & Base Turrets!
+    -- AI Auto-Aim turrets on ALL Vehicles, Tanks, Helis, Planes, Ships, Submarines, Miniguns & Base Turrets (independent of Silent Aim!)
     local allowMouseAim = true
     VehicleAimState.active = true
     VehicleAimState.inVehicle = true
@@ -4770,7 +4942,20 @@ local function enableLegacyRocketMetamethodHook()
             return oldNc(self, ...)
         end
         local refs = Env.__YUI_WT_LIVE_REFS_V15
-        if not refs or not refs.active or not refs.silentAim or refs.purchaseOpen or not Env.sneeky_legacy_mm then
+        if not refs or not refs.active or refs.purchaseOpen then
+            return oldNc(self, ...)
+        end
+        -- No Fall Damage remote guard (always safe, never touches Marketplace/GamePass remotes)
+        if (method == "FireServer" or method == "InvokeServer") and refs.noFallDamage then
+            local rName = getSafeInstName(self)
+            if rName then
+                local rl = rName:lower()
+                if rl:find("fall", 1, true) and (rl:find("dmg", 1, true) or rl:find("damage", 1, true) or rl:find("hurt", 1, true)) then
+                    return nil
+                end
+            end
+        end
+        if not refs.autoTurret then
             return oldNc(self, ...)
         end
         if (method == "InvokeServer" or method == "FireServer") and refs.hasRocketTarget then
@@ -4856,7 +5041,7 @@ local function enableLegacyRocketMetamethodHook()
             return oldIdx(self, k)
         end
         local refs = Env.__YUI_WT_LIVE_REFS_V15
-        if refs and refs.active and refs.silentAim and refs.vehActive and refs.allowMouseAim and Env.sneeky_legacy_mm
+        if refs and refs.active and refs.autoTurret and refs.vehActive and refs.allowMouseAim
             and not refs.overHub and not refs.textBoxFocused and not refs.purchaseOpen
             and refs.localMouse and rawequal(self, refs.localMouse) then
             local delta = refs.aimPos - refs.camPos
@@ -4890,7 +5075,7 @@ local function setupWarTycoonVehicleAimHooks()
     Env.__YUI_WT_LIVE_REFS_V15 = LiveHookRefs
 
     local function redirectRocketArgs(args, nArgs)
-        if not (Config.Active and Env.sneeky_silent_aim) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
+        if not (Config.Active and Env.sneeky_legacy_mm) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
             return false
         end
         if nArgs < 1 or nArgs > 12 then return false end
@@ -5074,7 +5259,7 @@ local function setupWarTycoonVehicleAimHooks()
     pcall(hookRocketModules)
     pcall(patchRocketUpvalues)
 
-    if Env.sneeky_legacy_mm then
+    if Env.sneeky_legacy_mm or Config.NoFallDamage then
         pcall(enableLegacyRocketMetamethodHook)
     end
 
@@ -5082,7 +5267,7 @@ local function setupWarTycoonVehicleAimHooks()
     task.spawn(function()
         while Config.Active and myGen == Runtime.Gen do
             task.wait(3.0)
-            if Config.Active and Env.sneeky_silent_aim and myGen == Runtime.Gen then
+            if Config.Active and Env.sneeky_legacy_mm and myGen == Runtime.Gen then
                 pcall(patchRocketUpvalues)
             end
         end
@@ -5121,49 +5306,84 @@ local function setupWarTycoonBulletHook()
 
         if Config.Active and Env.sneeky_silent_aim then
             local getter = Env.__YUI_SILENT_GET_TARGET
-            local okG, c, _, cChar, cPlr = pcall(getter, origin, isVehicleOrTurretShot)
+            local okG, c, _, cChar, cPlr, cMode, cVeh, cPierceWin = pcall(getter, origin, isVehicleOrTurretShot, false)
             if okG and c and c.Parent then
                 GunMods.Stats.acSilent += 1
+                if not c.CanQuery then
+                    pcall(function() c.CanQuery = true end)
+                end
                 local aimPoint = c.Position
                 local shotSpeed = 9e9
 
                 if isVehicleOrTurretShot then
-                    -- Tank / Vehicle Turret: use server-valid projectile speed + exact AI ballistic intercept so shots deal 100% real damage!
+                    -- Tank / Vehicle Turret: server-valid projectile speed + exact ballistic intercept
                     shotSpeed = validCastSpeed or origCastSpeed or 2200
                     local entry = cPlr and PlayerCache[cPlr] or nil
                     local targetVel = getPredictedPartPos(c, entry, 1) - c.Position
+                    if cMode == "VEHICLE" and c:IsA("BasePart") and c.AssemblyLinearVelocity.Magnitude > targetVel.Magnitude then
+                        targetVel = c.AssemblyLinearVelocity
+                    end
                     local targetAccel = (entry and entry.obsAccel) or Vector3.zero
+                    local accelWeight = (targetVel.Magnitude > 35) and 0.55 or ((targetVel.Magnitude > 12) and 0.30 or 0.08)
                     local dist = (c.Position - origin).Magnitude
-                    local tFlight = M.clamp(dist / M.max(shotSpeed, 400), 0.004, 1.25)
-                    for _ = 1, 5 do
-                        local fp = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * 0.40)
-                        local nt = M.clamp((fp - origin).Magnitude / M.max(shotSpeed, 400), 0.004, 1.25)
+                    local tFlight = M.clamp(dist / M.max(shotSpeed, 400), 0.004, 1.50)
+                    for _ = 1, 6 do
+                        local fp = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * accelWeight)
+                        local nt = M.clamp((fp - origin).Magnitude / M.max(shotSpeed, 400), 0.004, 1.50)
                         if M.abs(nt - tFlight) < 0.001 then tFlight = nt; break end
                         tFlight = nt
                     end
                     local accelVec = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
                         and castDataPacket.Acceleration or Vector3.zero
-                    aimPoint = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * 0.40) - accelVec * (0.5 * tFlight * tFlight)
+                    aimPoint = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * accelWeight) - accelVec * (0.5 * tFlight * tFlight)
                 end
 
                 local dir = aimPoint - origin
                 local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
                 local launchVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
 
-                if Env.sneeky_wallbang then
-                    local targetParams = RaycastParams.new()
-                    targetParams.FilterType = Enum.RaycastFilterType.Include
-                    targetParams.FilterDescendantsInstances = cChar and {cChar} or {c}
-                    targetParams.IgnoreWater = true
-                    targetParams.RespectCanCollide = false
+                local useWallbang = (Env.sneeky_wallbang == true)
+                local useWindowPierce = (not useWallbang) and (cMode == "HEAD") and (cPierceWin == true)
+                local useVehicleHit = (not useWallbang) and (cMode == "VEHICLE")
 
-                    local pierceFn = function(_, rayResult)
-                        local hitInst = rayResult and rayResult.Instance
-                        if not hitInst then return true end
-                        if hitInst == c or (cChar and hitInst:IsDescendantOf(cChar)) then
+                if useWallbang or useWindowPierce or useVehicleHit then
+                    local targetParams, pierceFn = nil, nil
+                    if useWallbang then
+                        -- Wallbang ON: always headshot straight through walls, vehicles, planes & helis
+                        targetParams = RaycastParams.new()
+                        targetParams.FilterType = Enum.RaycastFilterType.Include
+                        targetParams.FilterDescendantsInstances = {c}
+                        targetParams.IgnoreWater = true
+                        targetParams.RespectCanCollide = false
+                        pierceFn = function(_, rayResult)
+                            local hitInst = rayResult and rayResult.Instance
+                            return not (hitInst and hitInst == c)
+                        end
+                    elseif useWindowPierce then
+                        -- Penetrable vehicle/map window: pierce glass/window parts straight into enemy Head
+                        targetParams = RaycastParams.new()
+                        targetParams.FilterType = Enum.RaycastFilterType.Include
+                        targetParams.FilterDescendantsInstances = {c}
+                        targetParams.IgnoreWater = true
+                        targetParams.RespectCanCollide = false
+                        pierceFn = function(_, rayResult)
+                            local hitInst = rayResult and rayResult.Instance
+                            return not (hitInst and hitInst == c)
+                        end
+                    elseif useVehicleHit then
+                        -- Enclosed vehicle/plane/heli: hit the vehicle armor first
+                        targetParams = RaycastParams.new()
+                        targetParams.FilterType = Enum.RaycastFilterType.Include
+                        targetParams.FilterDescendantsInstances = {cVeh or c}
+                        targetParams.IgnoreWater = true
+                        targetParams.RespectCanCollide = false
+                        pierceFn = function(_, rayResult)
+                            local hitInst = rayResult and rayResult.Instance
+                            if not hitInst then return true end
+                            if isWindowOrPassPart(hitInst, true) then return true end
+                            if cChar and hitInst:IsDescendantOf(cChar) then return true end
                             return false
                         end
-                        return true
                     end
 
                     local hasOrigParams, origParams = false, nil
@@ -5176,10 +5396,10 @@ local function setupWarTycoonBulletHook()
                         hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
                         hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
                         pcall(function()
-                            if hasOrigParams then castDataPacket.RaycastParams = targetParams end
-                            if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
-                            if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
-                            if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
+                            if hasOrigParams and targetParams then castDataPacket.RaycastParams = targetParams end
+                            if hasOrigPierce and pierceFn then castDataPacket.CanPierceFunction = pierceFn end
+                            if hasOrigMaxDist and useWallbang then castDataPacket.MaxDistance = 9e9 end
+                            if hasOrigAccel and (useWallbang or not isVehicleOrTurretShot) then castDataPacket.Acceleration = Vector3.zero end
                         end)
                     end
 
@@ -5199,11 +5419,11 @@ local function setupWarTycoonBulletHook()
                         if type(castObj) == "table" then
                             pcall(function()
                                 if type(castObj.RayInfo) == "table" then
-                                    castObj.RayInfo.Parameters = targetParams
-                                    castObj.RayInfo.CanPierceCallback = pierceFn
-                                    castObj.RayInfo.MaxDistance = 9e9
+                                    if targetParams then castObj.RayInfo.Parameters = targetParams end
+                                    if pierceFn then castObj.RayInfo.CanPierceCallback = pierceFn end
+                                    if useWallbang then castObj.RayInfo.MaxDistance = 9e9 end
                                 end
-                                if type(castObj.SetAcceleration) == "function" then
+                                if (useWallbang or not isVehicleOrTurretShot) and type(castObj.SetAcceleration) == "function" then
                                     castObj:SetAcceleration(Vector3.zero)
                                 end
                             end)
@@ -5391,7 +5611,7 @@ function ESPModule.start()
         end
 
         espAcc += (dt or 0.016)
-        local stepInterval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.10 or 0.06
+        local stepInterval = ((Config.ScriptZeroLag or Config.AIPerfMode) and 0.10 or 0.06) * (Perf.aiThrottleMult or 1.0)
         if espAcc < stepInterval then return end
         espAcc = 0
 
@@ -5694,7 +5914,7 @@ do
             end
 
             acc += (dt or 0.016)
-            local interval = (Config.ScriptZeroLag or Config.AIPerfMode) and 0.16 or 0.10
+            local interval = ((Config.ScriptZeroLag or Config.AIPerfMode) and 0.16 or 0.10) * (Perf.aiThrottleMult or 1.0)
             if acc < interval then return end
             acc = 0
 
@@ -5772,22 +5992,30 @@ end
 ----------------------------------------------------------------
 -- Visuals (Korblox Right Leg & Headless Head)
 ----------------------------------------------------------------
-local Visuals = {}
+Visuals = {}
 do
     local KORB = {Stump = "rbxassetid://902942096", Tex = "rbxassetid://902843398", Limbs = {"RightUpperLeg","RightLowerLeg","RightFoot","Right Leg"}}
     local KorbloxPart, KorbloxUpper = nil, nil
     local HeadlessBackup = setmetatable({}, {__mode = "k"})
     local KorbloxBackup = setmetatable({}, {__mode = "k"})
+    local KorbloxCharMeshBackup = setmetatable({}, {__mode = "k"})
 
     function Visuals.applyKorblox(char)
-        if not char then return end
+        if not (char and char.Parent) then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
-        local upper = char:FindFirstChild("RightUpperLeg") or char:FindFirstChild("Right Leg")
-        if not (hum and upper and upper:IsA("BasePart")) then return end
+        if not hum then return end
+        local isR6 = (hum.RigType == Enum.HumanoidRigType.R6) or (char:FindFirstChild("Right Leg") ~= nil and char:FindFirstChild("RightUpperLeg") == nil)
+        local upper = isR6 and char:FindFirstChild("Right Leg") or (char:FindFirstChild("RightUpperLeg") or char:FindFirstChild("Right Leg"))
+        if not (upper and upper:IsA("BasePart")) then return end
+
+        -- Hide R6/R15 right leg parts with Transparency + LocalTransparencyModifier so TransparencyController never flickers them back
         for _, ln in ipairs(KORB.Limbs) do
             local limb = char:FindFirstChild(ln)
             if limb and limb:IsA("BasePart") then
-                if not KorbloxBackup[limb] then KorbloxBackup[limb] = {t = limb.Transparency, ltm = limb.LocalTransparencyModifier} end
+                if not KorbloxBackup[limb] then
+                    KorbloxBackup[limb] = {t = limb.Transparency, ltm = limb.LocalTransparencyModifier}
+                end
+                if limb.Transparency ~= 1 then limb.Transparency = 1 end
                 if limb.LocalTransparencyModifier ~= 1 then limb.LocalTransparencyModifier = 1 end
                 for _, d in ipairs(limb:GetDescendants()) do
                     if d:IsA("Decal") or d:IsA("Texture") then
@@ -5797,39 +6025,82 @@ do
                 end
             end
         end
-        local cam = workspace.CurrentCamera
-        if not cam then return end
-        if not KorbloxPart or not KorbloxPart.Parent or KorbloxUpper ~= upper then
+
+        -- On R6, hide any CharacterMesh targeting RightLeg so package leg meshes do not render over the stump
+        if isR6 then
+            for _, ch in ipairs(char:GetChildren()) do
+                if ch:IsA("CharacterMesh") and ch.BodyPart == Enum.BodyPart.RightLeg then
+                    if not KorbloxCharMeshBackup[ch] then
+                        KorbloxCharMeshBackup[ch] = {meshId = ch.MeshId, overlayId = ch.OverlayTextureId, baseId = ch.BaseTextureId}
+                    end
+                    if ch.MeshId ~= 0 then pcall(function() ch.MeshId = 0 end) end
+                end
+            end
+        end
+
+        if not KorbloxPart or not KorbloxPart.Parent or KorbloxPart.Parent ~= char or KorbloxUpper ~= upper then
             if KorbloxPart then pcall(function() KorbloxPart:Destroy() end) end
             KorbloxUpper = upper
             local stump = Instance.new("Part")
-            stump.Name = Core.randomGuidName(); stump.Size = Vector3.new(0.5, 0.5, 0.5)
-            stump.CanCollide = false; stump.CanTouch = false; stump.CanQuery = false; stump.Massless = true
-            stump.Color = Color3.fromRGB(58, 62, 78); stump.Material = Enum.Material.SmoothPlastic; stump.CFrame = upper.CFrame
+            stump.Name = Core.randomGuidName()
+            stump.Size = Vector3.new(0.5, 0.5, 0.5)
+            stump.CanCollide = false
+            stump.CanTouch = false
+            stump.CanQuery = false
+            stump.Massless = true
+            stump.CastShadow = true
+            stump.Color = Color3.fromRGB(58, 62, 78)
+            stump.Material = Enum.Material.SmoothPlastic
+            stump.CFrame = upper.CFrame
+
             local sm = Instance.new("SpecialMesh", stump)
-            sm.MeshType = Enum.MeshType.FileMesh; sm.MeshId = KORB.Stump; sm.TextureId = KORB.Tex; sm.Scale = Vector3.new(1.05, 1.05, 1.05)
+            sm.MeshType = Enum.MeshType.FileMesh
+            sm.MeshId = KORB.Stump
+            sm.TextureId = KORB.Tex
+            sm.Scale = isR6 and Vector3.new(1.08, 1.08, 1.08) or Vector3.new(1.05, 1.05, 1.05)
+
             local weld = Instance.new("Weld", stump)
-            weld.Part0 = upper; weld.Part1 = stump
-            weld.C0 = CFrame.new(0, (hum.RigType == Enum.HumanoidRigType.R15) and ((upper.Size.Y * 0.5) - 0.35) or 0.35, 0)
-            stump.Parent = cam; KorbloxPart = stump
+            weld.Part0 = upper
+            weld.Part1 = stump
+            -- R6 Right Leg is 2 studs tall (hip is at +1.0); place stump neatly at the hip joint (+0.62)
+            local yOff = isR6 and ((upper.Size.Y * 0.5) - 0.38) or ((upper.Size.Y * 0.5) - 0.35)
+            weld.C0 = CFrame.new(0, yOff, 0)
+            stump.Parent = char
+            KorbloxPart = stump
         end
     end
 
     function Visuals.removeKorblox(char)
         if KorbloxPart then pcall(function() KorbloxPart:Destroy() end); KorbloxPart = nil end
-        KorbloxUpper = nil; char = char or Player.Character
+        KorbloxUpper = nil
+        char = char or Player.Character
         if not char then return end
         for _, ln in ipairs(KORB.Limbs) do
             local limb = char:FindFirstChild(ln)
             if limb and limb:IsA("BasePart") then
                 local b = KorbloxBackup[limb]
-                pcall(function() limb.LocalTransparencyModifier = (b and b.ltm) or 0; limb.Transparency = (b and b.t) or 0 end)
+                pcall(function()
+                    limb.Transparency = (b and b.t) or 0
+                    limb.LocalTransparencyModifier = (b and b.ltm) or 0
+                end)
                 KorbloxBackup[limb] = nil
                 for _, d in ipairs(limb:GetDescendants()) do
                     if (d:IsA("Decal") or d:IsA("Texture")) and KorbloxBackup[d] then
-                        pcall(function() d.Transparency = KorbloxBackup[d].t end); KorbloxBackup[d] = nil
+                        pcall(function() d.Transparency = KorbloxBackup[d].t end)
+                        KorbloxBackup[d] = nil
                     end
                 end
+            end
+        end
+        for _, ch in ipairs(char:GetChildren()) do
+            if ch:IsA("CharacterMesh") and KorbloxCharMeshBackup[ch] then
+                local b = KorbloxCharMeshBackup[ch]
+                pcall(function()
+                    ch.MeshId = b.meshId
+                    ch.OverlayTextureId = b.overlayId
+                    ch.BaseTextureId = b.baseId
+                end)
+                KorbloxCharMeshBackup[ch] = nil
             end
         end
     end
@@ -6105,16 +6376,80 @@ end
 -- Misc Character Physics (Fly, Walk Speed & Walk on Water)
 ----------------------------------------------------------------
 local CharPhysics = {
-    bodyVel = nil, bodyGyro = nil, waterPlatform = nil, waterPartsBackup = {},
+    bodyVel = nil, bodyGyro = nil, flyAtt = nil, flyLinVel = nil, flyAlign = nil,
+    noclipBackup = {}, isNoclipping = false,
+    waterPlatform = nil, waterPartsBackup = {},
     waterPartConn = nil, lastVoxelCheck = 0, walkSpeedConns = {}, trackedHum = nil,
+    fallRayParams = RaycastParams.new(),
 }
+CharPhysics.fallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+CharPhysics.fallRayParams.IgnoreWater = false
 
 do
+    function CharPhysics.applyFlyNoclip(char)
+        if not (char and char.Parent) then return end
+        CharPhysics.isNoclipping = true
+        for _, inst in ipairs(char:GetDescendants()) do
+            if inst:IsA("BasePart") then
+                if CharPhysics.noclipBackup[inst] == nil then
+                    CharPhysics.noclipBackup[inst] = inst.CanCollide
+                end
+                if inst.CanCollide then
+                    inst.CanCollide = false
+                end
+            end
+        end
+    end
+
+    function CharPhysics.restoreFlyNoclip()
+        if not CharPhysics.isNoclipping then return end
+        CharPhysics.isNoclipping = false
+        for part, origCol in pairs(CharPhysics.noclipBackup) do
+            pcall(function()
+                if part and part.Parent then
+                    part.CanCollide = origCol
+                end
+            end)
+            CharPhysics.noclipBackup[part] = nil
+        end
+    end
+
     function CharPhysics.destroyFly()
+        if CharPhysics.flyLinVel then pcall(function() CharPhysics.flyLinVel:Destroy() end); CharPhysics.flyLinVel = nil end
+        if CharPhysics.flyAlign then pcall(function() CharPhysics.flyAlign:Destroy() end); CharPhysics.flyAlign = nil end
+        if CharPhysics.flyAtt then pcall(function() CharPhysics.flyAtt:Destroy() end); CharPhysics.flyAtt = nil end
         if CharPhysics.bodyVel then pcall(function() CharPhysics.bodyVel:Destroy() end); CharPhysics.bodyVel = nil end
         if CharPhysics.bodyGyro then pcall(function() CharPhysics.bodyGyro:Destroy() end); CharPhysics.bodyGyro = nil end
-        local hum = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
-        if hum then pcall(function() hum.PlatformStand = false end) end
+        CharPhysics.restoreFlyNoclip()
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if root then
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+        if hum then
+            pcall(function()
+                hum.PlatformStand = false
+                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end)
+        end
+    end
+
+    function CharPhysics.stepFlyNoclip()
+        if Config.Active and Config.FlyEnabled then
+            local char = Player.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if char and hum and hum.Health > 0 and not hum.SeatPart then
+                CharPhysics.applyFlyNoclip(char)
+                return
+            end
+        end
+        if CharPhysics.isNoclipping then
+            CharPhysics.restoreFlyNoclip()
+        end
     end
 
     function CharPhysics.stepFly()
@@ -6122,43 +6457,142 @@ do
         local root = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (Config.Active and Config.FlyEnabled and root and hum and hum.Health > 0) then
-            if CharPhysics.bodyVel or CharPhysics.bodyGyro then CharPhysics.destroyFly() end
+            if CharPhysics.flyLinVel or CharPhysics.flyAlign or CharPhysics.bodyVel or CharPhysics.bodyGyro or CharPhysics.isNoclipping then
+                CharPhysics.destroyFly()
+            end
             return
         end
+        if hum.SeatPart then
+            if CharPhysics.flyLinVel or CharPhysics.bodyVel then CharPhysics.destroyFly() end
+            return
+        end
+
         hum.PlatformStand = true
-        local bv = CharPhysics.bodyVel
-        if not (bv and bv.Parent == root) then
-            if bv then pcall(function() bv:Destroy() end) end
-            bv = Instance.new("BodyVelocity"); bv.Name = Core.randomGuidName()
-            bv.MaxForce = Vector3.new(9e9, 9e9, 9e9); bv.P = 12500; bv.Velocity = Vector3.zero; bv.Parent = root
-            CharPhysics.bodyVel = bv
-        end
-        local bg = CharPhysics.bodyGyro
-        if not (bg and bg.Parent == root) then
-            if bg then pcall(function() bg:Destroy() end) end
-            bg = Instance.new("BodyGyro"); bg.Name = Core.randomGuidName()
-            bg.MaxTorque = Vector3.new(9e9, 9e9, 9e9); bg.P = 25000; bg.D = 500; bg.CFrame = root.CFrame; bg.Parent = root
-            CharPhysics.bodyGyro = bg
-        end
+        CharPhysics.applyFlyNoclip(char)
+        pcall(function() root.AssemblyAngularVelocity = Vector3.zero end)
+
         local cam = workspace.CurrentCamera
         local camCF = cam and cam.CFrame or root.CFrame
-        bg.CFrame = CFrame.new(root.Position, root.Position + camCF.LookVector)
+        local targetCF = CFrame.new(root.Position, root.Position + camCF.LookVector)
+
+        -- Modern LinearVelocity + AlignOrientation flight (zero-fling) with BodyVelocity fallback
+        local useModern = true
+        if not (CharPhysics.flyAtt and CharPhysics.flyAtt.Parent == root) then
+            if CharPhysics.flyLinVel then pcall(function() CharPhysics.flyLinVel:Destroy() end); CharPhysics.flyLinVel = nil end
+            if CharPhysics.flyAlign then pcall(function() CharPhysics.flyAlign:Destroy() end); CharPhysics.flyAlign = nil end
+            if CharPhysics.flyAtt then pcall(function() CharPhysics.flyAtt:Destroy() end); CharPhysics.flyAtt = nil end
+            local okM = pcall(function()
+                local att = Instance.new("Attachment")
+                att.Name = Core.randomGuidName()
+                att.Parent = root
+
+                local lv = Instance.new("LinearVelocity")
+                lv.Name = Core.randomGuidName()
+                lv.Attachment0 = att
+                lv.RelativeTo = Enum.ActuatorRelativeTo.World
+                lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+                lv.MaxForce = math.huge
+                lv.VectorVelocity = Vector3.zero
+                lv.Parent = root
+
+                local ao = Instance.new("AlignOrientation")
+                ao.Name = Core.randomGuidName()
+                ao.Attachment0 = att
+                ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+                ao.RigidityEnabled = true
+                ao.CFrame = targetCF
+                ao.Parent = root
+
+                CharPhysics.flyAtt = att
+                CharPhysics.flyLinVel = lv
+                CharPhysics.flyAlign = ao
+            end)
+            if not okM then useModern = false end
+        end
+
         local rawSpd = tonumber(Config.FlySpeed) or 80
         local speed = (rawSpd == M.huge) and 2500 or M.max(0, rawSpd)
-        local moveDir = hum.MoveDirection
-        local vertical = 0
-        if hum.Jump or UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then vertical += 1 end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then vertical -= 1 end
+
+        -- Dual input: direct PC WASD/Space/Shift/Ctrl/E/Q + Mobile thumbstick & Jump
         local wishVec = Vector3.zero
-        if moveDir.Magnitude > 0.01 then
-            local flatLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
-            local flatRight = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
-            if flatLook.Magnitude > 0.01 and flatRight.Magnitude > 0.01 then
-                wishVec = (camCF.LookVector * moveDir:Dot(flatLook.Unit)) + (camCF.RightVector * moveDir:Dot(flatRight.Unit))
-            else wishVec = moveDir end
+        local typing = (UIS:GetFocusedTextBox() ~= nil)
+        if not typing then
+            if UIS:IsKeyDown(Enum.KeyCode.W) then wishVec += camCF.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then wishVec -= camCF.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then wishVec += camCF.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then wishVec -= camCF.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then wishVec += Vector3.new(0, 1, 0) end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then wishVec -= Vector3.new(0, 1, 0) end
         end
-        if vertical ~= 0 then wishVec += Vector3.new(0, vertical, 0) end
-        bv.Velocity = (wishVec.Magnitude > 0.01) and (wishVec.Unit * speed) or Vector3.zero
+
+        if wishVec.Magnitude < 0.01 then
+            local moveDir = hum.MoveDirection
+            if moveDir.Magnitude > 0.01 then
+                local flatLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+                local flatRight = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+                if flatLook.Magnitude > 0.01 and flatRight.Magnitude > 0.01 then
+                    wishVec += (camCF.LookVector * moveDir:Dot(flatLook.Unit)) + (camCF.RightVector * moveDir:Dot(flatRight.Unit))
+                else
+                    wishVec += moveDir
+                end
+            end
+            if hum.Jump then wishVec += Vector3.new(0, 1, 0) end
+        end
+
+        local finalVel = (wishVec.Magnitude > 0.01) and (wishVec.Unit * speed) or Vector3.zero
+
+        if useModern and CharPhysics.flyLinVel and CharPhysics.flyLinVel.Parent == root then
+            CharPhysics.flyLinVel.VectorVelocity = finalVel
+            if CharPhysics.flyAlign and CharPhysics.flyAlign.Parent == root then
+                CharPhysics.flyAlign.CFrame = targetCF
+            end
+        else
+            local bv = CharPhysics.bodyVel
+            if not (bv and bv.Parent == root) then
+                if bv then pcall(function() bv:Destroy() end) end
+                bv = Instance.new("BodyVelocity"); bv.Name = Core.randomGuidName()
+                bv.MaxForce = Vector3.new(9e9, 9e9, 9e9); bv.P = 12500; bv.Velocity = Vector3.zero; bv.Parent = root
+                CharPhysics.bodyVel = bv
+            end
+            local bg = CharPhysics.bodyGyro
+            if not (bg and bg.Parent == root) then
+                if bg then pcall(function() bg:Destroy() end) end
+                bg = Instance.new("BodyGyro"); bg.Name = Core.randomGuidName()
+                bg.MaxTorque = Vector3.new(9e9, 9e9, 9e9); bg.P = 25000; bg.D = 500; bg.CFrame = targetCF; bg.Parent = root
+                CharPhysics.bodyGyro = bg
+            end
+            bg.CFrame = targetCF
+            bv.Velocity = finalVel
+        end
+    end
+
+    function CharPhysics.stepNoFallDamage()
+        if not (Config.Active and Config.NoFallDamage) or Config.FlyEnabled then return end
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not (root and hum and hum.Health > 0) or hum.SeatPart then return end
+
+        local state = hum:GetState()
+        if state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Ragdoll then
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+        end
+
+        local vel = root.AssemblyLinearVelocity
+        if vel.Y < -44 then
+            CharPhysics.fallRayParams.FilterDescendantsInstances = {char}
+            local hit = workspace:Raycast(root.Position, Vector3.new(0, -14, 0), CharPhysics.fallRayParams)
+            if hit then
+                -- Cushion landing impact right before touching ground so physics-based fall damage triggers 0 dmg
+                root.AssemblyLinearVelocity = Vector3.new(vel.X, -24, vel.Z)
+                if state == Enum.HumanoidStateType.Freefall then
+                    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+                end
+            elseif vel.Y < -110 then
+                -- Cap terminal fall velocity so sudden stream-in floor hits never trigger lethal delta
+                root.AssemblyLinearVelocity = Vector3.new(vel.X, -110, vel.Z)
+            end
+        end
     end
 
     local function isWaterPart(inst)
@@ -6314,12 +6748,12 @@ end
 ----------------------------------------------------------------
 -- Performance Telemetry & Optimizer Engine (from Perf Stats)
 ----------------------------------------------------------------
-local Telemetry = {
+Telemetry = {
     liveRawFPS = 60, smoothFPS = 60, livePing = 0, smoothPing = 0, baselinePing = 65,
     liveFrameMs = 16.6, smoothFrameMs = 16.6,
 }
 
-local Perf = {
+Perf = {
     aiGcSteppedKb = 0,
     aiSchedulerMode = "Zero-Freeze",
     realCyclesThisSec = 0,
@@ -6345,6 +6779,8 @@ local Perf = {
     totalMemMb = 0,
     luaHeapMb = 0,
     frameProtectActive = false,
+    aiThrottleMult = 1.0,
+    emaFrameMs = 16.6,
     potatoGen = 0,
 }
 
@@ -6749,27 +7185,34 @@ do
     function Perf.setAIPerfMode(on)
         if aiPerfConn then aiPerfConn:Disconnect(); aiPerfConn = nil end
         if on then
-            Perf.aiSchedulerMode = "LOCKED-MAX"
+            Perf.aiSchedulerMode = "TURBO-MAX"
+            Perf.aiThrottleMult = 1.0
+            Perf.emaFrameMs = Telemetry.liveFrameMs or 16.6
             Perf.applyCycleSettings()
             pcall(function()
                 settings().Physics.AllowSleep = true
                 settings().Network.IncomingReplicationLag = 0
+                pcall(function() settings().Rendering.EagerBulkExecution = false end)
                 pcall(function() settings().Physics.PhysicsEnvironmentalThrottle = Enum.EnviromentalPhysicsThrottle.DefaultAuto end)
                 pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled end)
                 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
                 if root then Player.ReplicationFocus = root end
-                collectgarbage("setpause", 130)
-                collectgarbage("setstepmul", 130)
+                collectgarbage("setpause", 140)
+                collectgarbage("setstepmul", 135)
             end)
             local lastHeapKb = collectgarbage("count")
             local lastAudit = M.clock()
+            local lastTrim = lastAudit
             local lastFocusRoot = nil
             local recoveryHold = 0
             aiPerfConn = RunService.Heartbeat:Connect(function(dt)
                 if not Config.Active or not Config.AIPerfMode then return end
+                local dtMs = (dt or 0.016) * 1000
+                Perf.emaFrameMs = Perf.emaFrameMs * 0.82 + dtMs * 0.18
+
                 local now = M.clock()
                 local elapsed = now - lastAudit
-                if elapsed < 0.35 then return end
+                if elapsed < 0.25 then return end
                 lastAudit = now
 
                 local curHeapKb = collectgarbage("count")
@@ -6778,31 +7221,57 @@ do
                 lastHeapKb = curHeapKb
                 Perf.luaHeapMb = curHeapKb / 1024
 
-                if dt > 0.022 or Telemetry.liveFrameMs > 22 then
+                -- 6-Stage Adaptive Neural Governor v3 (Zero-GFX)
+                if dtMs > 24 or Perf.emaFrameMs > 21 then
+                    -- Heavy combat/explosion frame spike: suppress GC pauses & cut background script polling in half
                     Perf.frameProtectActive = true
+                    Perf.aiThrottleMult = 2.0
+                    Perf.frameBudgetSec = 0.0009
                     Perf.aiSchedulerMode = "FRAME-GUARD"
-                    recoveryHold = 2
-                    pcall(collectgarbage, "setpause", 240)
+                    recoveryHold = 3
+                    pcall(collectgarbage, "setpause", 280)
                 elseif recoveryHold > 0 then
                     recoveryHold -= 1
                     Perf.frameProtectActive = true
+                    Perf.aiThrottleMult = 1.5
+                    Perf.frameBudgetSec = 0.0012
                     Perf.aiSchedulerMode = "RECOVERY"
-                elseif heapDelta > 280 and dt < 0.0145 then
+                elseif curHeapKb > 42000 and dtMs < 15.5 and (now - lastTrim) >= 8.0 then
+                    -- High Lua heap trim during spare frame headroom
+                    lastTrim = now
                     Perf.frameProtectActive = false
-                    local stepUnits = M.clamp(M.floor(heapDelta * 0.10), 6, 24)
+                    Perf.aiThrottleMult = 1.15
+                    pcall(function()
+                        for k in pairs(ThreatScanner.playerCache) do
+                            local rec = ThreatScanner.playerCache[k]
+                            if rec and (now - rec.t) > 60 then ThreatScanner.playerCache[k] = nil end
+                        end
+                    end)
+                    if pcall(collectgarbage, "step", 48) then
+                        Perf.aiGcSteppedKb += 48
+                    end
+                    Perf.aiSchedulerMode = "HEAP-TRIM"
+                elseif heapDelta > 200 and dtMs < 15.0 then
+                    -- Predictive micro-GC only when frame budget is green
+                    Perf.frameProtectActive = false
+                    Perf.aiThrottleMult = 1.0
+                    local stepUnits = M.clamp(M.floor(heapDelta * 0.12), 8, 28)
                     if pcall(collectgarbage, "step", stepUnits) then
                         Perf.aiGcSteppedKb += stepUnits
                     end
                     pcall(collectgarbage, "setpause", 135)
                     Perf.aiSchedulerMode = "MICRO-GC"
-                elseif Perf.pingJitterMs > 28 and not Config.PingBoost then
+                elseif Perf.pingJitterMs > 24 and not Config.PingBoost then
                     Perf.frameProtectActive = false
+                    Perf.aiThrottleMult = 1.15
                     pcall(function() settings().Network.IncomingReplicationLag = 0 end)
                     Perf.aiSchedulerMode = "NET-FOCUS"
                 else
                     Perf.frameProtectActive = false
+                    Perf.aiThrottleMult = (Perf.emaFrameMs < 11.5) and 0.9 or 1.0
+                    Perf.frameBudgetSec = (Perf.emaFrameMs < 11.5) and 0.0020 or 0.0016
                     pcall(collectgarbage, "setpause", 145)
-                    Perf.aiSchedulerMode = "LOCKED-MAX"
+                    Perf.aiSchedulerMode = (Perf.emaFrameMs < 11.5) and "TURBO-MAX" or "LOCKED-MAX"
                 end
 
                 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
@@ -6813,12 +7282,16 @@ do
             end)
         else
             Perf.frameProtectActive = false
+            Perf.aiThrottleMult = 1.0
             Perf.heapVelKbps = 0
             Perf.aiSchedulerMode = Config.ScriptZeroLag and "Zero-Freeze" or "Standard"
             pcall(function()
                 if not Config.PingBoost then
                     Player.ReplicationFocus = nil
                     settings().Network.IncomingReplicationLag = OriginalState.IncomingReplicationLag
+                end
+                if OriginalState.EagerBulkExecution ~= nil then
+                    pcall(function() settings().Rendering.EagerBulkExecution = OriginalState.EagerBulkExecution end)
                 end
                 settings().Physics.AllowSleep = Config.PingBoost and false or OriginalState.AllowSleep
                 collectgarbage("setpause", 200)
@@ -6921,7 +7394,8 @@ local function startPerfAndCharLoops()
             end
         end
 
-        if Config.FlyEnabled or CharPhysics.bodyVel then CharPhysics.stepFly() end
+        if Config.FlyEnabled or CharPhysics.flyLinVel or CharPhysics.bodyVel or CharPhysics.isNoclipping then CharPhysics.stepFly() end
+        if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
 
         if renderDt > 0 and renderDt < 0.5 then
@@ -6995,6 +7469,8 @@ local function startPerfAndCharLoops()
     local visAcc, hideSweepAcc = 0, 0
     Core.trackCombat(RunService.Stepped:Connect(function()
         if myGen ~= Runtime.Gen or not Config.Active then return end
+        if Config.FlyEnabled or CharPhysics.isNoclipping then CharPhysics.stepFlyNoclip() end
+        if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
     end))
 
@@ -7017,6 +7493,9 @@ local function startPerfAndCharLoops()
             Perf.realCyclesThisSec += M.min(activeJump - 1, 20)
         end
 
+        if Config.NoFallDamage then
+            CharPhysics.stepNoFallDamage()
+        end
         if Config.WalkOnWater then
             CharPhysics.stepWalkOnWater()
         end
@@ -7050,8 +7529,13 @@ local function startPerfAndCharLoops()
     end))
 
     Core.trackCombat(Player.CharacterAdded:Connect(function(newChar)
+        CharPhysics.flyAtt = nil
+        CharPhysics.flyLinVel = nil
+        CharPhysics.flyAlign = nil
         CharPhysics.bodyVel = nil
         CharPhysics.bodyGyro = nil
+        CharPhysics.noclipBackup = {}
+        CharPhysics.isNoclipping = false
         CharPhysics.trackedHum = nil
         if myGen ~= Runtime.Gen or not Config.Active then return end
         task.defer(function()
@@ -7573,8 +8057,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         2,
-        "🎯 Silent Aim (Closest Player in FOV)",
-        "100% Moving/Vehicle/Plane/Heli/Ship Headshot • Inf Range",
+        "🎯 Silent Aim (Always Headshot · Smart Vehicle)",
+        "Always Headshot • Hits armored vehicles first unless window penetrable / Wallbang",
         "sneeky_silent_aim",
         function() return Env.sneeky_silent_aim end,
         function(v) Env.sneeky_silent_aim = v end,
@@ -7649,8 +8133,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🎯 Auto-Aim Turrets & Rockets (Auto-Track Enemy)",
-        "ON: Turrets, Tanks, Helis, Ships, Subs & Miniguns auto-aim (Gamepass-Safe)",
+        "🤖 AI Turret Auto-Aim (Independent · Speed & Range Predict)",
+        "Predicts future enemy position by speed & range — works without Silent Aim",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
@@ -8089,8 +8573,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         createPerfToggle(P, "Performance", "⚡ Zero-Freeze Script Optimizer (Auto Anti-Lag)", "ScriptZeroLag", Perf.setScriptZeroLag,
             "hard frame-slice guard + pauses heavy UI VFX & background scans under load")
-        createPerfToggle(P, "Performance", "🧠 AI Performance Mode v2 (Zero-GFX Governor)", "AIPerfMode", Perf.setAIPerfMode,
-            "5-stage neural governor: micro-GC, frame-guard, jitter control (no gfx change)")
+        createPerfToggle(P, "Performance", "🧠 AI Performance Mode v3 (Adaptive Neural Governor)", "AIPerfMode", Perf.setAIPerfMode,
+            "6-stage adaptive governor: turbo-max, frame-guard, heap-trim, micro-GC, net-focus (no gfx change)")
         createPerfToggle(P, "Performance", "🥔 Universal Potato Graphics (Reversible)", "FPSBoost", Perf.setFPSBoost,
             "strips materials/textures/shadows/VFX on any game; restores original GFX when OFF")
         createPerfToggle(P, "Performance", "🖥️ Disable 3D Rendering (OLED Black Battery Saver)", "Disable3DRender", Perf.setDisable3DRender,
@@ -8108,9 +8592,12 @@ local function buildPlainHubUI(onRefresh, onKill)
     do
         local P = Pages["Misc"]
         createStatusLabel(P, "Character Physics & Movement Overrides", Theme.CyberCyan, false, 9)
-        createPerfToggle(P, "Misc", "Fly (3D Camera Flight · Space/Shift)", "FlyEnabled", function(on)
+        createPerfToggle(P, "Misc", "🛡️ No Fall Damage (Always ON)", "NoFallDamage", function(on)
+            if on then pcall(enableLegacyRocketMetamethodHook) end
+        end, "blocks fall-damage remotes & cushions high-speed falls automatically")
+        createPerfToggle(P, "Misc", "🕊️ Fly + NoClip (3D Camera Flight · Space/Shift)", "FlyEnabled", function(on)
             if not on then CharPhysics.destroyFly() end
-        end)
+        end, "smooth zero-fling 3D flight with automatic wall/floor noclip")
         createPerfNumberInput(P, "Fly Speed (0 to Inf | Default: 80)", "FlySpeed", 0, nil, true)
         createPerfToggle(P, "Misc", "Walk Speed (Persistent · Works With Shift/Run & Jump)", "WalkSpeedEnabled", function()
             CharPhysics.applyWalkSpeed()
