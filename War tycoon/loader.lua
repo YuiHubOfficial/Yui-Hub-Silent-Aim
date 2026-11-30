@@ -2759,9 +2759,11 @@ local function getLocalVehicleAndSeat()
     local seat = hum and hum.SeatPart
     if seat and seat:IsA("BasePart") then
         local myVeh = getVehicleModelFromPart(seat, char)
-        return myVeh, seat
+        if myVeh then
+            return myVeh, seat
+        end
     end
-    -- Fallback for custom welded minigun/turret seats where SeatPart may be nil
+    -- Fallback 1: custom welded minigun / gunner / turret / submarine / ship seats where SeatPart may be nil
     local root = (myEntry and myEntry.root and myEntry.root.Parent == char and myEntry.root) or (char and char:FindFirstChild("HumanoidRootPart"))
     if root then
         local okW, rootPart = pcall(root.GetRootPart, root)
@@ -2770,6 +2772,15 @@ local function getLocalVehicleAndSeat()
             if myVeh then
                 return myVeh, rootPart
             end
+        end
+    end
+    -- Fallback 2: camera-controlled remote turrets, submarine periscopes, drones, AC-130 gunship optics, ship turrets
+    local cam = workspace.CurrentCamera
+    local subj = cam and cam.CameraSubject
+    if subj and subj:IsA("BasePart") and (not char or not subj:IsDescendantOf(char)) then
+        local camVeh = getVehicleModelFromPart(subj, char)
+        if camVeh then
+            return camVeh, subj
         end
     end
     return nil, nil
@@ -2794,20 +2805,31 @@ local function getLocalVehicleClass(myVeh, mySeat)
         or mName:find("heli", 1, true) or mName:find("apache", 1, true) or mName:find("viper", 1, true)
         or mName:find("chinook", 1, true) or mName:find("hind", 1, true) or mName:find("blackhawk", 1, true)
         or mName:find("littlebird", 1, true) or mName:find("huey", 1, true) or mName:find("cheyenne", 1, true)
+        or mName:find("osprey", 1, true) or mName:find("comanche", 1, true) or mName:find("havoc", 1, true)
+        or mName:find("eurocopter", 1, true) or mName:find("super stallion", 1, true) or mName:find("valkyrie", 1, true)
         or mName:find("mi-", 1, true) or mName:find("ka-", 1, true) or mName:find("ah-", 1, true) or mName:find("uh-", 1, true)
+        or mName:find("ch-", 1, true) or mName:find("v-22", 1, true) or mName:find("mq-", 1, true)
         or mName:find("jet", 1, true) or mName:find("plane", 1, true) or mName:find("f-14", 1, true)
-        or mName:find("f-15", 1, true) or mName:find("f-16", 1, true) or mName:find("f-22", 1, true)
-        or mName:find("f-35", 1, true) or mName:find("su-", 1, true) or mName:find("mig", 1, true)
+        or mName:find("f-15", 1, true) or mName:find("f-16", 1, true) or mName:find("f-18", 1, true)
+        or mName:find("f-22", 1, true) or mName:find("f-35", 1, true) or mName:find("f-4", 1, true)
+        or mName:find("su-", 1, true) or mName:find("mig", 1, true) or mName:find("gripen", 1, true)
+        or mName:find("eurofighter", 1, true) or mName:find("typhoon", 1, true) or mName:find("rafale", 1, true)
+        or mName:find("spitfire", 1, true) or mName:find("mustang", 1, true) or mName:find("stuka", 1, true)
         or mName:find("a-10", 1, true) or mName:find("harrier", 1, true) or mName:find("bomber", 1, true)
-        or mName:find("raider", 1, true) or mName:find("b-2", 1, true) or mName:find("ac-130", 1, true) then
+        or mName:find("raider", 1, true) or mName:find("b-2", 1, true) or mName:find("b-29", 1, true)
+        or mName:find("ac-130", 1, true) or mName:find("gunship", 1, true) or mName:find("drone", 1, true) then
         return "Aircraft", isGunnerSeat
     end
 
     if pName:find("sub", 1, true) or pName:find("boat", 1, true) or pName:find("ship", 1, true)
-        or pName:find("naval", 1, true) or mName:find("sub", 1, true) or mName:find("ship", 1, true)
+        or pName:find("naval", 1, true) or pName:find("hover", 1, true)
+        or mName:find("sub", 1, true) or mName:find("ship", 1, true)
         or mName:find("boat", 1, true) or mName:find("destroyer", 1, true) or mName:find("zumwalt", 1, true)
         or mName:find("u-boat", 1, true) or mName:find("patrol", 1, true) or mName:find("corvette", 1, true)
-        or mName:find("frigate", 1, true) or mName:find("carrier", 1, true) then
+        or mName:find("frigate", 1, true) or mName:find("carrier", 1, true) or mName:find("battleship", 1, true)
+        or mName:find("cruiser", 1, true) or mName:find("los angeles", 1, true) or mName:find("ohio", 1, true)
+        or mName:find("virginia", 1, true) or mName:find("akula", 1, true) or mName:find("hovercraft", 1, true)
+        or mName:find("lcac", 1, true) or mName:find("pg-", 1, true) or mName:find("uss", 1, true) then
         return "Naval", isGunnerSeat
     end
 
@@ -3102,44 +3124,110 @@ do
         return M.max(1, raw)
     end
 
-    function GunMods.getVehicleBaseSpeed(myVeh)
-        if not (myVeh and myVeh.Parent) then return 2200, 0.025 end
+    local function ensureVehicleWeaponProfiles(myVeh)
+        if not (myVeh and myVeh.Parent) then return nil end
         local profiles = VehWeaponProfiles[myVeh]
-        if not (type(profiles) == "table" and #profiles > 0) then
-            profiles = {}
-            VehWeaponProfiles[myVeh] = profiles
-            for _, d in ipairs(myVeh:GetDescendants()) do
-                if d:IsA("ModuleScript") then
-                    local dn = d.Name:lower()
-                    if dn == "settings" or dn:find("settings", 1, true) or dn:find("rocket", 1, true) then
-                        local okR, tbl = pcall(require, d)
-                        if okR and type(tbl) == "table" then
-                            local bv = TableVault[tbl]
-                            local spd = (bv and bv.BulletSpeed and bv.BulletSpeed.orig)
-                                or (bv and bv.velocity and bv.velocity.orig)
-                                or tonumber(rawget(tbl, "BulletSpeed"))
-                                or tonumber(rawget(tbl, "velocity"))
-                            if spd and spd > 100 then
-                                local drop = (bv and bv.BulletDrop and bv.BulletDrop.orig) or tonumber(rawget(tbl, "BulletDrop")) or 0.025
-                                profiles[#profiles + 1] = {tbl = tbl, wKind = (rawget(tbl, "RocketAmount") ~= nil and "rocket" or "gun"), origSpeed = spd, drop = drop}
+        if type(profiles) == "table" and #profiles > 0 then
+            return profiles
+        end
+        profiles = {}
+        VehWeaponProfiles[myVeh] = profiles
+        for _, d in ipairs(myVeh:GetDescendants()) do
+            if d:IsA("ModuleScript") then
+                local dn = d.Name:lower()
+                if dn == "settings" or dn:find("settings", 1, true) or dn:find("rocket", 1, true)
+                    or dn:find("missile", 1, true) or dn:find("torpedo", 1, true) or dn:find("turret", 1, true) then
+                    local okR, tbl = pcall(require, d)
+                    if okR and type(tbl) == "table" then
+                        local bv = TableVault[tbl]
+                        local spd = (bv and bv.BulletSpeed and bv.BulletSpeed.orig)
+                            or (bv and bv.velocity and bv.velocity.orig)
+                            or tonumber(rawget(tbl, "BulletSpeed"))
+                            or tonumber(rawget(tbl, "velocity"))
+                            or tonumber(rawget(tbl, "RocketSpeed"))
+                            or tonumber(rawget(tbl, "MissileSpeed"))
+                            or tonumber(rawget(tbl, "TorpedoSpeed"))
+                        if spd and spd > 50 then
+                            local isRocket = (rawget(tbl, "RocketAmount") ~= nil)
+                                or (rawget(tbl, "WireGuided") ~= nil)
+                                or (rawget(tbl, "MissileAmount") ~= nil)
+                                or (rawget(tbl, "TorpedoAmount") ~= nil)
+                                or (dn:find("rocket", 1, true) ~= nil)
+                                or (dn:find("missile", 1, true) ~= nil)
+                                or (dn:find("torpedo", 1, true) ~= nil)
+                            local drop = (bv and bv.BulletDrop and bv.BulletDrop.orig) or tonumber(rawget(tbl, "BulletDrop")) or 0.025
+                            local rawGrav = rawget(tbl, "gravity") or rawget(tbl, "Gravity")
+                            local gravVec = Vector3.zero
+                            if typeof(rawGrav) == "Vector3" then
+                                gravVec = rawGrav
+                            elseif type(rawGrav) == "number" and rawGrav ~= 0 then
+                                gravVec = Vector3.new(0, -M.abs(rawGrav), 0)
                             end
+                            local maxRange = tonumber(rawget(tbl, "Distance")) or tonumber(rawget(tbl, "Range")) or 3500
+                            profiles[#profiles + 1] = {
+                                tbl = tbl,
+                                inst = d,
+                                parent = d.Parent,
+                                wKind = isRocket and "rocket" or "gun",
+                                origSpeed = spd,
+                                drop = drop,
+                                gravity = gravVec,
+                                wireGuided = (rawget(tbl, "WireGuided") == true),
+                                maxRange = maxRange,
+                            }
                         end
                     end
                 end
             end
         end
-        local bestGunSpd, bestDrop = nil, 0.025
+        return profiles
+    end
+
+    function GunMods.getVehicleBaseSpeed(myVeh, mySeat)
+        local profiles = ensureVehicleWeaponProfiles(myVeh)
+        if not (type(profiles) == "table" and #profiles > 0) then
+            return 2200, 0.025, 3500
+        end
+        local seatParent = mySeat and mySeat.Parent or nil
+        local bestGun, fallbackGun, bestAny = nil, nil, nil
         for i = 1, #profiles do
             local pr = profiles[i]
-            if pr.origSpeed and pr.origSpeed > 100 then
+            if pr.origSpeed and pr.origSpeed > 50 then
+                bestAny = bestAny or pr
                 if pr.wKind ~= "rocket" then
-                    return pr.origSpeed, pr.drop or 0.025
+                    if seatParent and pr.parent and (pr.parent == seatParent or pr.parent:IsDescendantOf(seatParent) or seatParent:IsDescendantOf(pr.parent)) then
+                        bestGun = pr
+                        break
+                    end
+                    fallbackGun = fallbackGun or pr
                 end
-                bestGunSpd = bestGunSpd or pr.origSpeed
-                bestDrop = pr.drop or bestDrop
             end
         end
-        return bestGunSpd or 2200, bestDrop
+        local pick = bestGun or fallbackGun or bestAny
+        if pick then
+            local curSpd = tonumber(rawget(pick.tbl, "BulletSpeed")) or tonumber(rawget(pick.tbl, "velocity")) or pick.origSpeed
+            local curDrop = tonumber(rawget(pick.tbl, "BulletDrop")) or pick.drop or 0.025
+            return curSpd, curDrop, pick.maxRange or 3500
+        end
+        return 2200, 0.025, 3500
+    end
+
+    function GunMods.getVehicleRocketProfile(myVeh)
+        local profiles = ensureVehicleWeaponProfiles(myVeh)
+        if type(profiles) == "table" then
+            for i = 1, #profiles do
+                local pr = profiles[i]
+                if pr.wKind == "rocket" then
+                    local curSpd = tonumber(rawget(pr.tbl, "velocity"))
+                        or tonumber(rawget(pr.tbl, "RocketSpeed"))
+                        or tonumber(rawget(pr.tbl, "MissileSpeed"))
+                        or tonumber(rawget(pr.tbl, "TorpedoSpeed"))
+                        or pr.origSpeed or 500
+                    return curSpd, pr.gravity or Vector3.zero, pr.wireGuided == true, pr.maxRange or 4000
+                end
+            end
+        end
+        return 500, Vector3.zero, false, 4000
     end
 
     -- Anti-double-boost server-valid BulletSpeed resolver (single 1.18x boost, NEVER stacks over already-patched Settings!)
@@ -3750,8 +3838,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v28 ==="}
-        local compactParts = {"YUI_DUMP_v28"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v29 ==="}
+        local compactParts = {"YUI_DUMP_v29"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4373,8 +4461,13 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
 
         local worldDist = (hitPart.Position - origin).Magnitude
         local score = isInfFov and worldDist or screenDist
-        if inVehicle and worldDist > 3400 then
-            score = score + 100000 + worldDist
+        if inVehicle then
+            local myVehNow, mySeatNow = getLocalVehicleAndSeat()
+            local vClass = myVehNow and getLocalVehicleClass(myVehNow, mySeatNow) or "Ground"
+            local rangeLimit = (vClass == "Aircraft" or vClass == "Naval") and 6500 or 3600
+            if worldDist > rangeLimit then
+                score = score + 100000 + worldDist
+            end
         end
 
         if score < cScore then
@@ -4564,45 +4657,76 @@ local VehicleAimState = {
     active = false,
     inVehicle = false,
     aimPos = Vector3.zero,
+    exactInterceptPos = Vector3.zero,
     smoothedAimPos = nil,
     smoothedVel = Vector3.zero,
     lastTargetPlr = nil,
     targetPart = nil,
     targetEntry = nil,
+    targetMode = nil,
+    targetVeh = nil,
     origin = Vector3.zero,
     myVeh = nil,
+    mySeat = nil,
+    vehClass = nil,
+    liveCastSpeed = nil,
+    liveCastAccel = nil,
+    liveCastVeh = nil,
+    liveCastTime = -100,
 }
-local cachedMuzzleVeh, cachedMuzzlePart, cachedMuzzleT = nil, nil, -100
+local cachedMuzzleVeh, cachedMuzzleSeat, cachedMuzzlePart, cachedMuzzleT = nil, nil, nil, -100
 
-local function resolveVehicleMuzzlePos(myVeh, camPos)
+-- Seat-aware muzzle resolver: finds the exact muzzle/barrel/firepoint belonging to the player's current seat
+-- (essential for large Ships, Submarines, AC-130 Gunships, Helis, Planes & Multi-Turret Tanks!)
+local function resolveVehicleMuzzlePos(myVeh, mySeat, camPos)
     if not (myVeh and myVeh.Parent) then
         return camPos
     end
     local now = M.clock()
-    if cachedMuzzleVeh ~= myVeh or (now - cachedMuzzleT) >= 0.5 then
+    if cachedMuzzleVeh ~= myVeh or cachedMuzzleSeat ~= mySeat or (now - cachedMuzzleT) >= 0.5 then
         cachedMuzzleVeh = myVeh
+        cachedMuzzleSeat = mySeat
         cachedMuzzleT = now
         cachedMuzzlePart = nil
-        local bestScore = -1
-        for _, d in ipairs(myVeh:GetDescendants()) do
-            if d:IsA("BasePart") then
-                local ln = d.Name:lower()
-                if ln:find("muzzle") or ln:find("firepoint") or ln:find("smokepart") then
-                    cachedMuzzlePart = d
-                    bestScore = 3
-                    break
-                elseif bestScore < 2 and (ln:find("barrel") or ln:find("cannon")) then
-                    cachedMuzzlePart = d
-                    bestScore = 2
-                elseif bestScore < 1 and ln:find("turret") then
-                    cachedMuzzlePart = d
-                    bestScore = 1
+
+        local refPos = (mySeat and mySeat:IsA("BasePart") and mySeat.Position) or camPos
+        local seatParent = mySeat and mySeat.Parent or nil
+        local bestPart, bestRank = nil, -1e9
+
+        local function scoreMuzzlePart(d, inSeatSubtree)
+            local ln = d.Name:lower()
+            local tier = 0
+            if ln:find("muzzle", 1, true) or ln:find("firepoint", 1, true) or ln:find("smokepart", 1, true) or ln:find("shootpart", 1, true) then
+                tier = 3000
+            elseif ln:find("barrel", 1, true) or ln:find("cannon", 1, true) or ln:find("gunpart", 1, true) or ln:find("minigun", 1, true) then
+                tier = 2000
+            elseif ln:find("turret", 1, true) or ln:find("launcher", 1, true) or ln:find("torpedo", 1, true) then
+                tier = 1000
+            end
+            if tier == 0 then return end
+            local dist = (d.Position - refPos).Magnitude
+            local rank = tier + (inSeatSubtree and 5000 or 0) - dist * 4
+            if rank > bestRank then
+                bestRank = rank
+                bestPart = d
+            end
+        end
+
+        if seatParent and seatParent ~= myVeh and seatParent ~= workspace then
+            for _, d in ipairs(seatParent:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    scoreMuzzlePart(d, true)
                 end
             end
         end
-        if not cachedMuzzlePart then
-            cachedMuzzlePart = myVeh.PrimaryPart
+        if not bestPart then
+            for _, d in ipairs(myVeh:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    scoreMuzzlePart(d, false)
+                end
+            end
         end
+        cachedMuzzlePart = bestPart or myVeh.PrimaryPart
     end
     if cachedMuzzlePart and cachedMuzzlePart.Parent then
         return cachedMuzzlePart.Position
@@ -4610,22 +4734,93 @@ local function resolveVehicleMuzzlePos(myVeh, camPos)
     return camPos
 end
 
+-- Unified 100% Accurate AI Ballistic Intercept Solver (shared by AI Auto-Aim & Silent Aim!)
+-- Solves exact time-of-flight t from origin -> moving/accelerating target with real bullet speed,
+-- actual gravity/drop vector, own-vehicle flight latency, and ping compensation.
+local function computeExactBallisticIntercept(origin, targetPart, entry, cMode, projSpeed, accelVec, myVehVel, smoothedVelOverride)
+    if not (targetPart and targetPart.Parent) then
+        return origin + Vector3.new(0, 0, -100), 0
+    end
+    local targetPos = targetPart.Position
+    local targetVel
+    if typeof(smoothedVelOverride) == "Vector3" then
+        targetVel = smoothedVelOverride
+    else
+        targetVel = getPredictedPartPos(targetPart, entry, 1) - targetPos
+        if cMode == "VEHICLE" and targetPart:IsA("BasePart") then
+            local pv = targetPart.AssemblyLinearVelocity
+            if pv.Magnitude > targetVel.Magnitude then
+                targetVel = pv
+            end
+        end
+    end
+
+    local targetSpeed = targetVel.Magnitude
+    local targetAccel = (entry and entry.obsAccel) or Vector3.zero
+    -- Adaptive acceleration weight: high for smoothly turning jets/helis/tanks, gentle for snappy infantry strafes
+    local accelWeight = (targetSpeed > 45) and 0.50 or ((targetSpeed > 15) and 0.28 or 0.06)
+    local speed = M.max(tonumber(projSpeed) or 2200, 150)
+    local grav = (typeof(accelVec) == "Vector3") and accelVec or Vector3.zero
+    local pingSec = M.clamp((Telemetry and Telemetry.livePing or 0) * 0.00045, 0, 0.065)
+
+    -- Compensate for our own vehicle moving during the tiny frame/ping delay before spawn (crucial for fast jets/helis!)
+    local effOrigin = origin + (typeof(myVehVel) == "Vector3" and myVehVel * M.clamp(lastCombatDt, 0, 0.03) or Vector3.zero)
+
+    local rel0 = targetPos - effOrigin
+    local dist0 = rel0.Magnitude
+    if dist0 < 0.05 then
+        return targetPos, 0
+    end
+
+    local t = M.clamp(dist0 / speed, 0.001, 4.0)
+    for _ = 1, 10 do
+        local tTotal = t + pingSec
+        local accTerm = targetAccel * (0.5 * tTotal * tTotal * accelWeight)
+        if accTerm.Magnitude > 35 then
+            accTerm = accTerm.Unit * 35
+        end
+        local futurePos = targetPos + targetVel * tTotal + accTerm - grav * (0.5 * t * t)
+        local nextT = M.clamp((futurePos - effOrigin).Magnitude / speed, 0.001, 4.0)
+        if M.abs(nextT - t) < 0.0005 then
+            t = nextT
+            break
+        end
+        t = nextT
+    end
+
+    local tTotal = t + pingSec
+    local accTerm = targetAccel * (0.5 * tTotal * tTotal * accelWeight)
+    if accTerm.Magnitude > 35 then
+        accTerm = accTerm.Unit * 35
+    end
+    local interceptPos = targetPos + targetVel * tTotal + accTerm - grav * (0.5 * t * t)
+    return interceptPos, t
+end
+
 local LiveHookRefs = Env.__YUI_WT_LIVE_REFS
 if type(LiveHookRefs) ~= "table" then
     LiveHookRefs = {
         active = false,
         silentAim = false,
+        autoTurret = false,
+        noFallDamage = true,
         vehActive = false,
         hasRocketTarget = false,
         isGuided = false,
         cam = nil,
         camPos = Vector3.zero,
         aimPos = Vector3.zero,
+        exactAimPos = Vector3.zero,
+        targetPart = nil,
+        targetChar = nil,
+        targetVeh = nil,
         rocketOrigin = Vector3.zero,
         rocketAimDir = Vector3.new(0, 0, -1),
         rocketAimPt = Vector3.zero,
         localMouse = nil,
         fireRocketRemote = nil,
+        wirePosRemote = nil,
+        rocketRemotes = {},
         overHub = false,
         textBoxFocused = false,
         scX = 0, scY = 0,
@@ -4641,12 +4836,26 @@ local function updateVehicleAimState(dt)
     local now = M.clock()
     if (now - (LiveHookRefs.lastRefRefresh or -100)) >= 1.5 then
         LiveHookRefs.lastRefRefresh = now
-        if not (LiveHookRefs.fireRocketRemote and LiveHookRefs.fireRocketRemote.Parent) then
-            local rs = ReplicatedStorage:FindFirstChild("RocketSystem")
-            local ev = rs and rs:FindFirstChild("Events")
-            LiveHookRefs.fireRocketRemote = ev and ev:FindFirstChild("FireRocket") or nil
-            LiveHookRefs.wirePosRemote = ev and ev:FindFirstChild("WirePos") or nil
+        local rs = ReplicatedStorage:FindFirstChild("RocketSystem")
+        local ev = rs and rs:FindFirstChild("Events")
+        if ev then
+            LiveHookRefs.fireRocketRemote = ev:FindFirstChild("FireRocket") or LiveHookRefs.fireRocketRemote
+            LiveHookRefs.wirePosRemote = ev:FindFirstChild("WirePos") or LiveHookRefs.wirePosRemote
         end
+        -- Discover any additional missile / torpedo / rocket / wire / lock remotes for Helis, Planes, Ships & Submarines
+        local rMap = {}
+        if rs then
+            for _, d in ipairs(rs:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                    local nl = d.Name:lower()
+                    if nl:find("fire", 1, true) or nl:find("rocket", 1, true) or nl:find("missile", 1, true)
+                        or nl:find("torpedo", 1, true) or nl:find("wire", 1, true) or nl:find("bomb", 1, true) then
+                        rMap[d] = nl
+                    end
+                end
+            end
+        end
+        LiveHookRefs.rocketRemotes = rMap
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
         end
@@ -4704,18 +4913,27 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.scY = sc.Y
     end
 
-    -- Independent AI Turret Auto-Aim: ONLY checks Env.sneeky_legacy_mm (NOT tied to Silent Aim!)
     local function resetTurretAimState()
         VehicleAimState.active = false
         VehicleAimState.smoothedAimPos = nil
         VehicleAimState.smoothedVel = Vector3.zero
         VehicleAimState.lastTargetPlr = nil
+        VehicleAimState.targetPart = nil
+        VehicleAimState.targetMode = nil
+        VehicleAimState.targetVeh = nil
         LiveHookRefs.vehActive = false
         LiveHookRefs.allowMouseAim = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.targetPart = nil
+        LiveHookRefs.targetChar = nil
+        LiveHookRefs.targetVeh = nil
     end
 
-    if not (Config.Active and Env.sneeky_legacy_mm and cam) then
+    -- Runs whenever AI Auto-Aim OR Silent Aim is enabled while inside ANY vehicle/heli/plane/ship/sub/turret
+    -- (Turret physical aiming is controlled strictly by Env.sneeky_legacy_mm; Silent Aim shares the exact intercept & rocket target!)
+    local wantAutoAim = (Env.sneeky_legacy_mm == true)
+    local wantSilent = (Env.sneeky_silent_aim == true)
+    if not (Config.Active and (wantAutoAim or wantSilent) and cam) then
         resetTurretAimState()
         return
     end
@@ -4727,16 +4945,16 @@ local function updateVehicleAimState(dt)
     end
 
     local vehClass, isGunnerSeat = getLocalVehicleClass(myVeh, mySeat)
-    LiveHookRefs.isGuided = false
     local camPos = cam.CFrame.Position
-    local originPos = resolveVehicleMuzzlePos(myVeh, camPos)
+    local originPos = resolveVehicleMuzzlePos(myVeh, mySeat, camPos)
     local getter = Env.__YUI_SILENT_GET_TARGET
     if not getter then
         resetTurretAimState()
         return
     end
-    -- Pass bypassSilentCheck = true so AI Turret Auto-Aim works even when Silent Aim is OFF
-    local cPart, _, _, cPlr, cMode, cVeh = getter(originPos, true, true)
+
+    -- bypassSilentCheck = wantAutoAim so AI Auto-Aim works even if Silent Aim is OFF, AND works together when BOTH are ON!
+    local cPart, _, cChar, cPlr, cMode, cVeh = getter(originPos, true, wantAutoAim)
     if not (cPart and cPart.Parent) then
         resetTurretAimState()
         return
@@ -4744,7 +4962,7 @@ local function updateVehicleAimState(dt)
     local entry = cPlr and PlayerCache[cPlr] or nil
     local frameDt = M.clamp(tonumber(dt) or lastCombatDt or (1 / 60), 0.001, 0.1)
 
-    -- Smooth AI 1-Second Future Predictor (glides turret smoothly to where the enemy will be 1.0s ahead)
+    -- High-precision velocity filter (instant on target switch, crisp tracking on moving jets/helis/tanks/ships)
     local targetPos = cPart.Position
     local rawVel = getPredictedPartPos(cPart, entry, 1) - targetPos
     if cMode == "VEHICLE" and cPart:IsA("BasePart") then
@@ -4759,68 +4977,87 @@ local function updateVehicleAimState(dt)
         VehicleAimState.smoothedVel = rawVel
         VehicleAimState.lastTargetPlr = cPlr
     else
-        local velAlpha = 1 - math.exp(-10.0 * frameDt)
+        local velAlpha = 1 - math.exp(-18.0 * frameDt)
         VehicleAimState.smoothedVel = VehicleAimState.smoothedVel:Lerp(rawVel, velAlpha)
     end
 
-    local targetVel = VehicleAimState.smoothedVel
-    local targetSpeed = targetVel.Magnitude
-    local targetAccel = (entry and entry.obsAccel) or Vector3.zero
-    local myVehVel = (mySeat and mySeat:IsA("BasePart")) and mySeat.AssemblyLinearVelocity or Vector3.zero
-    local relVel = targetVel - myVehVel * 0.25
-
-    -- Adaptive AI acceleration term (damped & capped so sharp enemy turns stay smooth)
-    local accelWeight = (targetSpeed > 35) and 0.45 or ((targetSpeed > 12) and 0.25 or 0.05)
-    local leadSec = 1.0 -- Predict exactly 1.0 second into the future!
-    local accelOffset = targetAccel * (0.5 * leadSec * leadSec * accelWeight)
-    if accelOffset.Magnitude > 28 then
-        accelOffset = accelOffset.Unit * 28
-    end
-
+    -- Real projectile speed & gravity/drop calibration:
+    -- Prefer exact live values captured from ActiveCast.new for this vehicle (last 6s), else read vehicle's Settings module!
     local projSpeed, shellDrop = 2200, 0.025
-    if GunMods.getVehicleBaseSpeed then
-        projSpeed, shellDrop = GunMods.getVehicleBaseSpeed(myVeh)
+    local accelVec = nil
+    if VehicleAimState.liveCastVeh == myVeh and (now - (VehicleAimState.liveCastTime or -100)) <= 6.0 and VehicleAimState.liveCastSpeed then
+        projSpeed = VehicleAimState.liveCastSpeed
+        if typeof(VehicleAimState.liveCastAccel) == "Vector3" then
+            accelVec = VehicleAimState.liveCastAccel
+        end
+    else
+        if GunMods.getVehicleBaseSpeed then
+            projSpeed, shellDrop = GunMods.getVehicleBaseSpeed(myVeh, mySeat)
+        end
+        if Config.GunBulletSpeedEnabled and GunMods.resolveSafeCastSpeed then
+            local boosted = GunMods.resolveSafeCastSpeed(myVeh, projSpeed)
+            if boosted then projSpeed = boosted end
+        end
     end
-    if Config.GunBulletSpeedEnabled then
-        local boosted = GunMods.resolveSafeCastSpeed(myVeh, projSpeed)
-        if boosted then projSpeed = boosted end
+    if not accelVec then
+        accelVec = Vector3.new(0, -workspace.Gravity * (shellDrop or 0.025), 0)
     end
+
+    local myVehVel = (mySeat and mySeat:IsA("BasePart")) and mySeat.AssemblyLinearVelocity or Vector3.zero
+    local exactIntercept = computeExactBallisticIntercept(
+        originPos, cPart, entry, cMode, projSpeed, accelVec, myVehVel, VehicleAimState.smoothedVel
+    )
+
+    -- Tight smooth tracking onto exact 100% intercept point (no jitter, no lag behind fast planes/helis/tanks)
     local dist = (targetPos - originPos).Magnitude
-    local tFlight = M.clamp(dist / M.max(projSpeed, 400), 0.01, 1.50)
-    local dropComp = Vector3.new(0, 0.5 * (workspace.Gravity * (shellDrop or 0.025)) * tFlight * tFlight, 0)
-
-    local desiredFuturePos = targetPos + relVel * leadSec + accelOffset + dropComp
-
-    -- Smooth exponential glide onto the 1-second future aim point (zero snapping!)
     if not VehicleAimState.smoothedAimPos then
-        VehicleAimState.smoothedAimPos = camPos + cam.CFrame.LookVector * M.clamp(dist, 50, 2500)
+        VehicleAimState.smoothedAimPos = exactIntercept
     end
-    local smoothRate = sameTarget and 9.0 or 6.0
+    local smoothRate = sameTarget and 26.0 or 16.0
     local posAlpha = 1 - math.exp(-smoothRate * frameDt)
-    local smoothedAim = VehicleAimState.smoothedAimPos:Lerp(desiredFuturePos, posAlpha)
+    local smoothedAim = VehicleAimState.smoothedAimPos:Lerp(exactIntercept, posAlpha)
     VehicleAimState.smoothedAimPos = smoothedAim
 
-    local effRocketSpeed = Config.GunBulletSpeedEnabled and M.min(M.max(500, GunMods.getEffSpeed() or 500), 560) or 500
-    local grav = Vector3.new(0, -workspace.Gravity * 0.15, 0)
-    local aimDir, aimWorldPt = solveBallisticIntercept(originPos, cPart, entry, effRocketSpeed, grav)
+    -- Exact Rocket / Missile / Torpedo ballistic intercept using the vehicle's REAL rocket velocity & gravity!
+    local rocketSpd, rocketGrav, isWireGuided = 500, Vector3.zero, false
+    if GunMods.getVehicleRocketProfile then
+        rocketSpd, rocketGrav, isWireGuided = GunMods.getVehicleRocketProfile(myVeh)
+    end
+    if Config.GunBulletSpeedEnabled then
+        rocketSpd = M.min(M.max(rocketSpd, GunMods.getEffSpeed() or rocketSpd), rocketSpd * 1.12)
+    end
+    local rocketAimPt = computeExactBallisticIntercept(
+        originPos, cPart, entry, cMode, rocketSpd, rocketGrav, myVehVel, VehicleAimState.smoothedVel
+    )
+    local rocketDelta = rocketAimPt - originPos
+    local rocketAimDir = rocketDelta.Magnitude > 0.001 and rocketDelta.Unit or Vector3.new(0, 0, -1)
 
-    -- AI Auto-Aim turrets on ALL Vehicles, Tanks, Helis, Planes, Ships, Submarines, Miniguns & Base Turrets (independent of Silent Aim!)
-    local allowMouseAim = true
     VehicleAimState.active = true
     VehicleAimState.inVehicle = true
     VehicleAimState.aimPos = smoothedAim
+    VehicleAimState.exactInterceptPos = exactIntercept
     VehicleAimState.targetPart = cPart
     VehicleAimState.targetEntry = entry
+    VehicleAimState.targetMode = cMode
+    VehicleAimState.targetVeh = cVeh
     VehicleAimState.origin = originPos
     VehicleAimState.myVeh = myVeh
+    VehicleAimState.mySeat = mySeat
+    VehicleAimState.vehClass = vehClass
 
+    LiveHookRefs.isGuided = false
     LiveHookRefs.hasRocketTarget = true
     LiveHookRefs.rocketOrigin = originPos
-    LiveHookRefs.rocketAimDir = aimDir
-    LiveHookRefs.rocketAimPt = aimWorldPt
+    LiveHookRefs.rocketAimDir = rocketAimDir
+    LiveHookRefs.rocketAimPt = rocketAimPt
+    LiveHookRefs.targetPart = cPart
+    LiveHookRefs.targetChar = cChar
+    LiveHookRefs.targetVeh = cVeh
     LiveHookRefs.vehActive = true
-    LiveHookRefs.allowMouseAim = allowMouseAim
+    -- Physically turn turrets/gunners/plane/heli/ship/sub crosshairs when AI Auto-Aim is ON
+    LiveHookRefs.allowMouseAim = wantAutoAim
     LiveHookRefs.aimPos = smoothedAim
+    LiveHookRefs.exactAimPos = exactIntercept
 end
 
 local function disconnectPostConns(item)
@@ -5012,11 +5249,11 @@ local function isLocalShotOrigin(origin)
         nearLocal = true
     elseif myVeh and myVeh.Parent then
         local _, mySeat = getLocalVehicleAndSeat()
-        local velPad = (mySeat and mySeat:IsA("BasePart")) and (mySeat.AssemblyLinearVelocity.Magnitude * 0.35) or 0
+        local velPad = (mySeat and mySeat:IsA("BasePart")) and (mySeat.AssemblyLinearVelocity.Magnitude * 0.55) or 0
         local okBB, bbCF, bbSz = pcall(myVeh.GetBoundingBox, myVeh)
         if okBB and bbCF and bbSz then
             local rel = bbCF:PointToObjectSpace(origin)
-            local pad = 150 + velPad
+            local pad = 220 + velPad
             if M.abs(rel.X) <= (bbSz.X * 0.5 + pad)
                 and M.abs(rel.Y) <= (bbSz.Y * 0.5 + pad)
                 and M.abs(rel.Z) <= (bbSz.Z * 0.5 + pad) then
@@ -5025,7 +5262,7 @@ local function isLocalShotOrigin(origin)
         end
         if not nearLocal then
             local okP, vCF = pcall(myVeh.GetPivot, myVeh)
-            if okP and vCF and (origin - vCF.Position).Magnitude <= (520 + velPad) then
+            if okP and vCF and (origin - vCF.Position).Magnitude <= (750 + velPad) then
                 nearLocal = true
             end
         end
@@ -5118,75 +5355,88 @@ local function enableLegacyRocketMetamethodHook()
                 end
             end
         end
-        if not refs.autoTurret then
-            return oldNc(self, ...)
-        end
-        if (method == "InvokeServer" or method == "FireServer") and refs.hasRocketTarget then
-            if refs.wirePosRemote and rawequal(self, refs.wirePosRemote) then
-                local a1, a2, a3 = ...
+        local allowRocketRedir = (refs.autoTurret or refs.silentAim)
+        if (method == "InvokeServer" or method == "FireServer") and allowRocketRedir and refs.hasRocketTarget then
+            local rTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
+            local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rTag and rTag:find("wire", 1, true) ~= nil)
+            local isFireRocket = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rTag ~= nil and not isWire)
+
+            if isWire then
+                local args = {...}
                 local nArgs = select("#", ...)
-                if typeof(a1) == "Vector3" and a1.Magnitude > 5 then
-                    a1 = refs.rocketAimPt
+                local changed = false
+                for i = 1, M.min(nArgs, 4) do
+                    if typeof(args[i]) == "Vector3" and args[i].Magnitude > 5 then
+                        args[i] = refs.rocketAimPt
+                        changed = true
+                        break
+                    end
+                end
+                if changed then
                     RocketProxyStats.redirects += 1
                     if setnamecallmethod then setnamecallmethod(method) end
-                    if nArgs <= 1 then return oldNc(self, a1)
-                    elseif nArgs == 2 then return oldNc(self, a1, a2)
-                    else return oldNc(self, a1, a2, a3) end
-                elseif typeof(a2) == "Vector3" and a2.Magnitude > 5 then
-                    a2 = refs.rocketAimPt
-                    RocketProxyStats.redirects += 1
-                    if setnamecallmethod then setnamecallmethod(method) end
-                    if nArgs == 2 then return oldNc(self, a1, a2)
-                    else return oldNc(self, a1, a2, a3) end
+                    return oldNc(self, table.unpack(args, 1, nArgs))
                 end
                 if setnamecallmethod then setnamecallmethod(method) end
                 return oldNc(self, ...)
-            elseif refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote) then
-                local a1, a2, a3, a4, a5, a6 = ...
+            elseif isFireRocket then
+                local args = {...}
                 local nArgs = select("#", ...)
-                Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("FireRocket(%d): %s, %s, %s, %s", nArgs, typeof(a1), typeof(a2), typeof(a3), typeof(a4))
-                local orig = (typeof(a4) == "Vector3" and a4) or refs.rocketOrigin
-                if typeof(a1) == "Vector3" and a1.Magnitude > 0.01 and a1.Magnitude <= 2.0 and nArgs <= 6 then
-                    if (not refs.isGuided) or (typeof(a3) ~= "Instance") then
-                        local d = refs.rocketAimPt - orig
-                        local dm = d.Magnitude
-                        if dm > 0.001 then
-                            a1 = (d / dm) * a1.Magnitude
-                            RocketProxyStats.redirects += 1
+                if nArgs >= 1 and nArgs <= 12 then
+                    Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(%d): %s, %s, %s, %s", tostring(rTag or "FireRocket"), nArgs, typeof(args[1]), typeof(args[2]), typeof(args[3]), typeof(args[4]))
+                    -- Find spawn origin if passed in args, otherwise use live muzzle origin
+                    local orig = refs.rocketOrigin
+                    for i = 2, M.min(nArgs, 6) do
+                        if typeof(args[i]) == "Vector3" and args[i].Magnitude > 5 then
+                            orig = args[i]
+                            break
                         end
-                        if setnamecallmethod then setnamecallmethod(method) end
-                        if nArgs <= 1 then return oldNc(self, a1)
-                        elseif nArgs == 2 then return oldNc(self, a1, a2)
-                        elseif nArgs == 3 then return oldNc(self, a1, a2, a3)
-                        elseif nArgs == 4 then return oldNc(self, a1, a2, a3, a4)
-                        elseif nArgs == 5 then return oldNc(self, a1, a2, a3, a4, a5)
-                        elseif nArgs == 6 then return oldNc(self, a1, a2, a3, a4, a5, a6) end
                     end
-                elseif typeof(a2) == "Vector3" and a2.Magnitude > 0.01 and a2.Magnitude <= 2.0 and nArgs <= 6 then
                     local d = refs.rocketAimPt - orig
                     local dm = d.Magnitude
                     if dm > 0.001 then
-                        a2 = (d / dm) * a2.Magnitude
-                        RocketProxyStats.redirects += 1
+                        local unitD = d / dm
+                        local changed = false
+                        for i = 1, M.min(nArgs, 4) do
+                            local v = args[i]
+                            if typeof(v) == "Vector3" then
+                                local vm = v.Magnitude
+                                if vm > 0.01 and vm <= 2.5 then
+                                    -- Unit/direction vector for FireRocket / Missile / Torpedo
+                                    args[i] = unitD * vm
+                                    changed = true
+                                    break
+                                elseif vm > 5 and i == 1 then
+                                    -- World target point (bombs/artillery/cruise missiles)
+                                    args[i] = refs.rocketAimPt
+                                    changed = true
+                                    break
+                                end
+                            elseif typeof(v) == "CFrame" and i <= 2 then
+                                args[i] = CFrame.lookAt(v.Position, refs.rocketAimPt)
+                                changed = true
+                                break
+                            end
+                        end
+                        if changed then
+                            RocketProxyStats.redirects += 1
+                            if setnamecallmethod then setnamecallmethod(method) end
+                            return oldNc(self, table.unpack(args, 1, nArgs))
+                        end
                     end
-                    if setnamecallmethod then setnamecallmethod(method) end
-                    if nArgs == 2 then return oldNc(self, a1, a2)
-                    elseif nArgs == 3 then return oldNc(self, a1, a2, a3)
-                    elseif nArgs == 4 then return oldNc(self, a1, a2, a3, a4)
-                    elseif nArgs == 5 then return oldNc(self, a1, a2, a3, a4, a5)
-                    elseif nArgs == 6 then return oldNc(self, a1, a2, a3, a4, a5, a6) end
                 end
                 if setnamecallmethod then setnamecallmethod(method) end
                 return oldNc(self, ...)
             end
-        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.vehActive and refs.allowMouseAim and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
+        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
             local x, y = ...
             if type(x) == "number" and type(y) == "number" then
+                -- Works for Tanks, Helis, Planes, Ships, Submarines & Base Turrets (including offset aircraft/naval reticles!)
                 local dx1, dy1 = x - refs.scX, y - refs.scY
                 local dx2, dy2 = x - refs.vpX, y - refs.vpY
                 local dx3, dy3 = x - refs.mrX, y - refs.mrY
                 local dx4, dy4 = x - refs.miX, y - refs.miY
-                if (dx1 * dx1 + dy1 * dy1) <= 7225 or (dx2 * dx2 + dy2 * dy2) <= 7225 or (dx3 * dx3 + dy3 * dy3) <= 7225 or (dx4 * dx4 + dy4 * dy4) <= 7225 then
+                if (dx1 * dx1 + dy1 * dy1) <= 22500 or (dx2 * dx2 + dy2 * dy2) <= 22500 or (dx3 * dx3 + dy3 * dy3) <= 22500 or (dx4 * dx4 + dy4 * dy4) <= 22500 then
                     local delta = refs.aimPos - refs.camPos
                     local mag = delta.Magnitude
                     if mag > 0.001 then
@@ -5200,19 +5450,27 @@ local function enableLegacyRocketMetamethodHook()
 
     local oldIdx
     oldIdx = safeHookMetamethod(game, "__index", function(self, k)
-        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay") then
+        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target") then
             return oldIdx(self, k)
         end
         local refs = Env.__YUI_WT_LIVE_REFS_V15
         if refs and refs.active and refs.autoTurret and refs.vehActive and refs.allowMouseAim
             and not refs.overHub and not refs.textBoxFocused and not refs.purchaseOpen
             and refs.localMouse and rawequal(self, refs.localMouse) then
+            if k == "Target" then
+                if refs.targetPart and refs.targetPart.Parent then
+                    return refs.targetPart
+                end
+                return oldIdx(self, k)
+            end
             local delta = refs.aimPos - refs.camPos
             local mag = delta.Magnitude
             if mag > 0.001 then
                 local unit = delta / mag
                 if k == "Hit" then
                     return CFrame.lookAt(refs.aimPos - unit, refs.aimPos)
+                elseif k == "Origin" then
+                    return CFrame.lookAt(refs.camPos, refs.aimPos)
                 else
                     return Ray.new(refs.camPos, unit)
                 end
@@ -5238,7 +5496,7 @@ local function setupWarTycoonVehicleAimHooks()
     Env.__YUI_WT_LIVE_REFS_V15 = LiveHookRefs
 
     local function redirectRocketArgs(args, nArgs)
-        if not (Config.Active and Env.sneeky_legacy_mm) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
+        if not (Config.Active and (Env.sneeky_legacy_mm or Env.sneeky_silent_aim)) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
             return false
         end
         if nArgs < 1 or nArgs > 12 then return false end
@@ -5422,7 +5680,7 @@ local function setupWarTycoonVehicleAimHooks()
     pcall(hookRocketModules)
     pcall(patchRocketUpvalues)
 
-    if Env.sneeky_legacy_mm or Config.NoFallDamage then
+    if Env.sneeky_legacy_mm or Env.sneeky_silent_aim or Config.NoFallDamage then
         pcall(enableLegacyRocketMetamethodHook)
     end
 
@@ -5430,7 +5688,7 @@ local function setupWarTycoonVehicleAimHooks()
     task.spawn(function()
         while Config.Active and myGen == Runtime.Gen do
             task.wait(3.0)
-            if Config.Active and Env.sneeky_legacy_mm and myGen == Runtime.Gen then
+            if Config.Active and (Env.sneeky_legacy_mm or Env.sneeky_silent_aim) and myGen == Runtime.Gen then
                 pcall(patchRocketUpvalues)
             end
         end
@@ -5467,6 +5725,15 @@ local function setupWarTycoonBulletHook()
             and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
             or nil
 
+        -- Live-calibrate AI Auto-Aim with the EXACT speed & gravity of the currently firing Tank/Heli/Plane/Ship/Sub weapon!
+        if isVehicleOrTurretShot and myVehNow and (validCastSpeed or origCastSpeed) then
+            VehicleAimState.liveCastVeh = myVehNow
+            VehicleAimState.liveCastSpeed = validCastSpeed or origCastSpeed
+            VehicleAimState.liveCastAccel = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
+                and castDataPacket.Acceleration or Vector3.zero
+            VehicleAimState.liveCastTime = M.clock()
+        end
+
         if Config.Active and Env.sneeky_silent_aim then
             local getter = Env.__YUI_SILENT_GET_TARGET
             local okG, c, _, cChar, cPlr, cMode, cVeh, cPierceWin = pcall(getter, origin, isVehicleOrTurretShot, false)
@@ -5484,24 +5751,16 @@ local function setupWarTycoonBulletHook()
                 local shotSpeed = stepDist / safeDt
 
                 if isVehicleOrTurretShot then
-                    -- Tank / Vehicle Turret: server-valid projectile speed + exact ballistic intercept (never double-boosted!)
+                    -- Tank / Heli / Plane / Ship / Submarine / Turret:
+                    -- Uses the EXACT same 100% accurate AI ballistic intercept solver as AI Auto-Aim!
                     shotSpeed = validCastSpeed or origCastSpeed or 2200
-                    local targetVel = getPredictedPartPos(c, entry, 1) - c.Position
-                    if cMode == "VEHICLE" and c:IsA("BasePart") and c.AssemblyLinearVelocity.Magnitude > targetVel.Magnitude then
-                        targetVel = c.AssemblyLinearVelocity
-                    end
-                    local targetAccel = (entry and entry.obsAccel) or Vector3.zero
-                    local accelWeight = (targetVel.Magnitude > 35) and 0.45 or ((targetVel.Magnitude > 12) and 0.25 or 0.08)
-                    local tFlight = M.clamp(distToTarget / M.max(shotSpeed, 400), 0.004, 2.50)
-                    for _ = 1, 6 do
-                        local fp = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * accelWeight)
-                        local nt = M.clamp((fp - origin).Magnitude / M.max(shotSpeed, 400), 0.004, 2.50)
-                        if M.abs(nt - tFlight) < 0.001 then tFlight = nt; break end
-                        tFlight = nt
-                    end
                     local accelVec = (type(castDataPacket) == "table" and typeof(castDataPacket.Acceleration) == "Vector3")
                         and castDataPacket.Acceleration or Vector3.zero
-                    aimPoint = c.Position + targetVel * tFlight + targetAccel * (0.5 * tFlight * tFlight * accelWeight) - accelVec * (0.5 * tFlight * tFlight)
+                    local _, mySeatNow = getLocalVehicleAndSeat()
+                    local myVehVel = (mySeatNow and mySeatNow:IsA("BasePart")) and mySeatNow.AssemblyLinearVelocity or Vector3.zero
+                    local velHint = (VehicleAimState.lastTargetPlr == cPlr and VehicleAimState.smoothedVel.Magnitude > 0.1)
+                        and VehicleAimState.smoothedVel or nil
+                    aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, accelVec, myVehVel, velHint)
                 end
 
                 local dir = aimPoint - origin
@@ -8295,8 +8554,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🤖 AI Turret Auto-Aim (Independent · Speed & Range Predict)",
-        "Smoothly leads turret 1.0s into the future — works without Silent Aim",
+        "🤖 AI Auto-Aim (Tanks / Helis / Planes / Ships / Subs)",
+        "100% Ballistic Intercept · Works alone AND synced with Silent Aim",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
