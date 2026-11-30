@@ -3017,7 +3017,8 @@ do
     local VehWeaponProfiles = setmetatable({}, {__mode = "k"}) -- vehModel -> list of {wKind, origSpeed}
     local watcherConns = {}
     local vehModOpGen = 0
-    local ModStats = {tablesTracked = 0, keysPatched = 0}
+    local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0}
+    GunMods.Stats = ModStats
 
     local VEHICLE_WS_LIST = {
         "Tank Workspace", "Vehicle Workspace", "Helicopter Workspace", "Plane Workspace",
@@ -3119,11 +3120,11 @@ do
         local desired = GunMods.getEffSpeed()
         if not desired then return nil end
         local base = (type(origSpeed) == "number" and origSpeed > 1) and origSpeed or 2000
-        local capped = M.min(M.max(base, desired), base * 1.15)
-        if capped <= base + 1 then
+        local target = M.max(base, desired)
+        if target <= base + 1 then
             return nil
         end
-        return capped
+        return target
     end
 
     local function isSafeTable(tbl)
@@ -3232,7 +3233,7 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl] then
+        elseif ALL_SPEED_KEY_SET[kl] then
             return "speed", "speed"
         end
         return nil, nil
@@ -3261,18 +3262,8 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Consistent real-damage vehicle FireRate (prevents tank minigun/coax MG & cannon 0-dmg packet drops)
+            -- Apply user's exact FireRate value
             local effDelay = M.max(0.008, M.min(origDelay, desiredDelay))
-            local minValidDelay
-            if wKind == "explosive" then
-                minValidDelay = M.max(origDelay / 1.15, M.min(origDelay, 0.06))
-            elseif wKind == "rocket" then
-                minValidDelay = M.max(origDelay / 1.15, M.min(origDelay, 0.09))
-            else
-                -- Tank Coax MG / Minigun: keep within 1.15x stock RPM and >= 0.065s delay so every hit deals consistent damage
-                minValidDelay = M.max(origDelay / 1.15, M.min(origDelay, 0.065))
-            end
-            effDelay = M.max(effDelay, minValidDelay)
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
@@ -3280,7 +3271,7 @@ do
             if not Config.GunBulletSpeedEnabled then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            return M.min(M.max(origVal, eff), origVal * 1.15)
+            return M.max(origVal, eff)
         end
         return nil
     end
@@ -3465,6 +3456,49 @@ do
         end
     end
 
+    local function looksLikeLiveWeaponSettingsTable(tbl)
+        if not isSafeTable(tbl) or isNonWeaponVehicleTable(tbl) then return false end
+        local hasRateOrSpeed = (type(rawget(tbl, "FireRate")) == "number")
+            or (type(rawget(tbl, "BulletSpeed")) == "number")
+            or (type(rawget(tbl, "velocity")) == "number")
+        if not hasRateOrSpeed then return false end
+        return rawget(tbl, "OverheatCount") ~= nil
+            or rawget(tbl, "OverheatIncrement") ~= nil
+            or rawget(tbl, "DamageSettings") ~= nil
+            or rawget(tbl, "RocketAmount") ~= nil
+            or rawget(tbl, "BulletSpread") ~= nil
+            or rawget(tbl, "BulletDrop") ~= nil
+            or rawget(tbl, "CooldownTime") ~= nil
+            or rawget(tbl, "ReloadTime") ~= nil
+            or rawget(tbl, "BulletSize") ~= nil
+            or rawget(tbl, "Sequential") ~= nil
+            or rawget(tbl, "WireGuided") ~= nil
+    end
+
+    local function patchLiveGCWeaponTables()
+        if type(getgc) ~= "function" then return end
+        local okG, gcObjs = pcall(getgc, true)
+        if not (okG and type(gcObjs) == "table") then return end
+        local hits = 0
+        for i = 1, #gcObjs do
+            local obj = gcObjs[i]
+            if type(obj) == "table" and looksLikeLiveWeaponSettingsTable(obj) then
+                local wKind = classifyVehicleWeaponKind(obj, nil)
+                local rec = WeaponTablesSet[obj]
+                if not rec then
+                    local origSpd = tonumber(rawget(obj, "BulletSpeed")) or tonumber(rawget(obj, "velocity"))
+                    rec = {tbl = obj, wKind = wKind, veh = nil, origSpeed = origSpd}
+                    WeaponTablesSet[obj] = rec
+                    WeaponTablesList[#WeaponTablesList + 1] = rec
+                    ModStats.tablesTracked = #WeaponTablesList
+                end
+                patchTable(obj, wKind, 0, nil)
+                hits += 1
+            end
+        end
+        ModStats.gcTables = hits
+    end
+
     function GunMods.applyAll()
         if not Config.Active or not GunMods.hasAnyMod() then return end
         vehModOpGen += 1
@@ -3480,6 +3514,8 @@ do
                 patchVehicleTree(turretModel)
             end
         end
+
+        pcall(patchLiveGCWeaponTables)
 
         for _, rec in ipairs(WeaponTablesList) do
             patchTable(rec.tbl, rec.wKind, 0, nil)
@@ -3545,7 +3581,7 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v23 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v25 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -3554,9 +3590,10 @@ do
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue)))
-            addLine(M.fmtStr("VehMods: tracked=%d patchedKeys=%d | SilentAim=%s AutoTurret=%s | RocketRedir=%d",
-                ModStats.tablesTracked, ModStats.keysPatched,
-                tostring(Env.sneeky_silent_aim), tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects))
+            addLine(M.fmtStr("VehMods: tracked=%d gcTbl=%d patchedKeys=%d | AC=%d silent=%d spd=%d | AutoTurret=%s RocketRedir=%d",
+                ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched,
+                ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
+                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects))
             if Env.__YUI_LAST_ROCKET_SIG then
                 addLine("Last Rocket Call: " .. tostring(Env.__YUI_LAST_ROCKET_SIG))
             end
@@ -3880,24 +3917,41 @@ local function evaluateEnemyExposure(origin, aimPart, targetChar, entry, allowMa
 end
 
 local function isVisible(part, origin)
-    local okVis = evaluateEnemyExposure(origin, part, part and part.Parent, nil, false)
-    return okVis
-end
-
-local function isWorldPosVisible(worldPos, targetChar, origin)
     local char = Player.Character
-    if not (char and worldPos) then
+    if not (char and part) then
         return false, nil
     end
 
-    refreshRayFilter(char)
+    local gs = workspace:FindFirstChild("Game Systems")
+    local lps = workspace:FindFirstChild("LocalPartStorage")
+    local filter = {char}
+    if lps then filter[#filter + 1] = lps end
+    if gs then
+        for _, childName in ipairs({
+            "ACS_WorkSpace",
+            "Boat Workspace",
+            "Tank Workspace",
+            "Vehicle Workspace",
+            "Helicopter Workspace",
+            "Hovercraft Workspace",
+            "Plane Workspace",
+            "Gunship Workspace",
+            "Submarine Workspace",
+            "FireDamage",
+        }) do
+            local sub = gs:FindFirstChild(childName)
+            if sub then filter[#filter + 1] = sub end
+        end
+    end
+    rp.FilterDescendantsInstances = filter
 
-    local result = raycastInfinite(origin, worldPos, rp)
+    local dir = part.Position - origin
+    local result = workspace:Raycast(origin, dir, rp)
     if not result then
         return true, nil
     end
 
-    if targetChar and (result.Instance:IsDescendantOf(targetChar) or isHitOnSeatedVehicle(result.Instance, targetChar, nil)) then
+    if result.Instance:IsDescendantOf(part.Parent) then
         return true, result.Instance
     end
 
@@ -3906,7 +3960,8 @@ end
 
 local lastVpX, lastVpY, cachedCenterVec = -1, -1, Vector2.new(0, 0)
 local function getAimScreenCenter(cam)
-    if UIS.TouchEnabled or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+    local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
+    if isMobile or UIS.TouchEnabled or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
         local vp = cam.ViewportSize
         if vp.X ~= lastVpX or vp.Y ~= lastVpY then
             lastVpX = vp.X
@@ -3918,170 +3973,58 @@ local function getAimScreenCenter(cam)
     return UIS:GetMouseLocation()
 end
 
-local function getTarget(origin, forceFresh)
+-- Exact Sneaky Silent Aim getTarget (plus Wallbang & inf FOV support)
+local function getTarget(origin)
     if not Config.Active or not Env.sneeky_silent_aim then
-        return nil, nil, nil, nil, nil, nil
+        return nil, nil, nil, nil
     end
 
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil, nil, nil, nil, nil, nil
+        return nil, nil, nil, nil
     end
-    local camPos = cam.CFrame.Position
-    origin = origin or camPos
+    origin = origin or cam.CFrame.Position
 
+    local fovSize = tonumber(Env.sneeky_fov_size) or 140
+    local isInfFov = (fovSize == math.huge or fovSize >= 1e9)
+    local cPart, cDistance = nil, isInfFov and math.huge or fovSize
+    local cChar, cPlr = nil, nil
+    local screenRef = getAimScreenCenter(cam)
     local doWallcheck = (Env.sneeky_wallcheck and not Env.sneeky_wallbang)
-    local now = M.clock()
-    if not forceFresh and cachedTargetOrigin and (origin - cachedTargetOrigin).Magnitude < 2.0 and (now - cachedTargetT) < 0.016 then
-        if not cachedTargetPart and not cachedTargetPos then
-            return nil, nil, nil, nil, nil, nil
-        end
-        local ce = cachedTargetPlayer and PlayerCache[cachedTargetPlayer]
-        if (not cachedTargetPart or cachedTargetPart.Parent) and (not ce or ((not ce.ff) and (not ce.hum or ce.hum.Health > 0))) then
-            return cachedTargetPart, cachedTargetPos, cachedTargetChar, cachedTargetPlayer, cachedTargetMode, cachedTargetVeh
-        end
-    end
 
-    local refPos = getAimScreenCenter(cam)
-    local refPosX, refPosY = refPos.X, refPos.Y
-    local fovRadius = tonumber(Env.sneeky_fov_size) or 140
-    local isInfFov = (fovRadius == math.huge or fovRadius >= 1e9)
-    local fovRadiusSq = isInfFov and math.huge or (fovRadius * fovRadius)
-    local myEntry = PlayerCache[Player]
-    local myRoot = myEntry and (myEntry.root or myEntry.head)
-    local playerRefPos = (myRoot and myRoot.Position) or origin
+    for _, player in next, Players:GetPlayers() do
+        if player == Player then continue end
 
-    local cPart = nil
-    local cPos = nil
-    local cPlr = nil
-    local cChar = nil
-    local cMode = nil
-    local cVeh = nil
-    local cEntry = nil
-    local bestWorldDist = math.huge
-    local bestScreenDistSq = fovRadiusSq
-    local streamFallbackEntry, streamFallbackPos = nil, nil
+        local char = player.Character
+        if not char or char:FindFirstChildOfClass("ForceField") or (char:FindFirstChild("Humanoid") and char.Humanoid.Health <= 0) then continue end
 
-    for plr, entry in pairs(PlayerCache) do
-        if plr == Player then continue end
+        local tPart = char:FindFirstChild("Head") or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+        if not tPart then continue end
 
-        local char = entry.char
-        if not char or not char.Parent or entry.ff then continue end
+        local pos, onScreen = cam:WorldToViewportPoint(tPart.Position)
+        if not onScreen then continue end
 
-        local hum = entry.hum
-        if hum and hum.Health <= 0 then continue end
-        if isPlayerShielded(plr, char, hum) then
-            entry.ff = true
-            continue
-        end
-
-        local aimPart = (entry.head and entry.head.Parent) and entry.head or char:FindFirstChild("Head")
-        if not aimPart then
-            aimPart = (entry.root and entry.root.Parent) and entry.root or (entry.primary and entry.primary.Parent and entry.primary) or char.PrimaryPart
-        end
-
-        local aimWorldPos = nil
-        local isPivotOnly = false
-        if aimPart and aimPart.Parent then
-            aimWorldPos = aimPart.Position
-        else
-            local okPiv, pivCF = pcall(char.GetPivot, char)
-            if okPiv and pivCF then
-                aimWorldPos = pivCF.Position
-                isPivotOnly = true
+        if doWallcheck then
+            local v, nTPart = isVisible(tPart, origin)
+            if not v then
+                local bodyPart = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+                if not bodyPart then continue end
+                v, nTPart = isVisible(bodyPart, origin)
+                if not v then continue end
             end
-        end
-        if not aimWorldPos then continue end
-
-        local pos, onScreen = worldToScreenInf(cam, aimWorldPos)
-        local screenDistSq = math.huge
-        if onScreen then
-            local dx = pos.X - refPosX
-            local dy = pos.Y - refPosY
-            screenDistSq = dx * dx + dy * dy
-        elseif not isInfFov then
-            continue
+            if nTPart then tPart = nTPart end
         end
 
-        if not isInfFov and screenDistSq > fovRadiusSq then continue end
-
-        if isPivotOnly and forceFresh then
-            if not streamFallbackPos then
-                streamFallbackEntry = entry
-                streamFallbackPos = aimWorldPos
-            end
-            continue
-        end
-
-        local worldDist = (aimWorldPos - playerRefPos).Magnitude
-        local resolvedPart = aimPart
-        local resolvedMode = "HEAD"
-        local resolvedVeh = nil
-
-        if Env.sneeky_wallbang then
-            -- Wallbang ON: bypass all wall/shield checks and lock straight onto target Head
-            resolvedPart = aimPart
-            resolvedMode = "HEAD"
-            resolvedVeh = nil
-        elseif aimPart and aimPart.Parent then
-            if doWallcheck then
-                local okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, aimPart, char, entry, false)
-                if not okExp then
-                    local fallbackPart = (entry.root and entry.root.Parent) and entry.root or char.PrimaryPart
-                    if fallbackPart and fallbackPart ~= aimPart then
-                        okExp, expPart, expMode, expVeh = evaluateEnemyExposure(origin, fallbackPart, char, entry, false)
-                    end
-                    if not okExp then continue end
-                end
-                resolvedPart = expPart or aimPart
-                resolvedMode = expMode or "HEAD"
-                resolvedVeh = expVeh
-            end
-        elseif doWallcheck and not isWorldPosVisible(aimWorldPos, char, origin) then
-            continue
-        end
-
-        -- Automatic enemy targeting: closest world distance when inf FOV, closest to FOV center otherwise (Sneaky style)
-        local isBetter = false
-        if isInfFov then
-            isBetter = (worldDist < bestWorldDist)
-        else
-            isBetter = (screenDistSq < bestScreenDistSq)
-        end
-
-        if isBetter then
-            cPart = resolvedPart
-            cPos = isPivotOnly and aimWorldPos or nil
-            cPlr = plr
+        local distance = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+        if distance < cDistance then
+            cPart = tPart
+            cDistance = distance
             cChar = char
-            cMode = resolvedMode
-            cVeh = resolvedVeh
-            cEntry = entry
-            bestWorldDist = worldDist
-            bestScreenDistSq = screenDistSq
+            cPlr = player
         end
     end
 
-    local streamEntry = (cEntry and not (cEntry.head and cEntry.head.Parent)) and cEntry or (not cPart and streamFallbackEntry) or nil
-    if streamEntry and (now - (streamEntry.lastStreamReq or 0)) >= 1.5 then
-        streamEntry.lastStreamReq = now
-        local reqPos = (cPart and cPart.Position) or cPos or streamFallbackPos
-        if reqPos then
-            task.spawn(function() pcall(Player.RequestStreamAroundAsync, Player, reqPos, 1) end)
-        end
-    end
-
-    if not forceFresh then
-        cachedTargetPart = cPart
-        cachedTargetPos = cPos
-        cachedTargetPlayer = cPlr
-        cachedTargetChar = cChar
-        cachedTargetMode = cMode
-        cachedTargetVeh = cVeh
-        cachedTargetOrigin = origin
-        cachedTargetT = now
-    end
-    return cPart, cPos, cChar, cPlr, cMode, cVeh
+    return cPart, nil, cChar, cPlr
 end
 
 Env.__YUI_SILENT_GET_TARGET = getTarget
@@ -4415,10 +4358,8 @@ local function updateVehicleAimState()
         LiveHookRefs.hasRocketTarget = false
         return
     end
-    local cPart, _, _, cPlr, cMode = getter(originPos, false)
-    local blockedByCover = (cMode == "HEAD_BLOCKED" or cMode == "VEHICLE_BLOCKED")
-        and Env.sneeky_wallcheck and not Env.sneeky_wallbang
-    if not (cPart and cPart.Parent) or blockedByCover then
+    local cPart, _, _, cPlr = getter(originPos)
+    if not (cPart and cPart.Parent) then
         VehicleAimState.active = false
         LiveHookRefs.vehActive = false
         LiveHookRefs.allowMouseAim = false
@@ -5079,152 +5020,110 @@ end
 local function setupWarTycoonBulletHook()
     local inAcHandler = false
     Env.__YUI_AC_HANDLER = function(oldFn, caster, origin, direction, velocity, castDataPacket, ...)
-        if inAcHandler or not isLocalShotOrigin(origin) then
+        if inAcHandler then
             return oldFn(caster, origin, direction, velocity, castDataPacket, ...)
         end
         inAcHandler = true
+        GunMods.Stats.acCalls += 1
 
-        local myVehNow = getLocalVehicleAndSeat()
-        local isVehicleOrTurretShot = (myVehNow ~= nil)
-        if not isVehicleOrTurretShot then
-            for _, tm in ipairs(getLocalTycoonTurrets(false)) do
-                if tm and tm.Parent then
-                    local okP, tCF = pcall(tm.GetPivot, tm)
-                    if okP and tCF and (origin - tCF.Position).Magnitude <= 120 then
-                        isVehicleOrTurretShot = true
-                        break
-                    end
-                end
-            end
-        end
-        local origCastSpeed = (type(velocity) == "number" and velocity > 1 and velocity)
-            or (typeof(velocity) == "Vector3" and velocity.Magnitude > 1 and velocity.Magnitude)
-            or nil
-        local validCastSpeed = (isVehicleOrTurretShot and GunMods.resolveSafeCastSpeed)
-            and GunMods.resolveSafeCastSpeed(myVehNow, origCastSpeed)
-            or nil
+        -- Exact Sneaky Silent Aim redirect (dir = c.Position - origin, velocity = dir.Unit * 9e9)
+        if Config.Active and Env.sneeky_silent_aim then
+            local getter = Env.__YUI_SILENT_GET_TARGET
+            local okG, c, _, cChar = pcall(getter, origin)
+            if okG and c and c.Parent then
+                GunMods.Stats.acSilent += 1
+                local dir = c.Position - origin
+                local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
+                local launchVel = unitDir * 9e9
 
-        local getter = Env.__YUI_SILENT_GET_TARGET
-        local okG, c, _, cChar, cPlr, cMode, cVeh = false, nil, nil, nil, nil, nil, nil
-        if Config.Active and Env.sneeky_silent_aim and getter then
-            okG, c, _, cChar, cPlr, cMode, cVeh = pcall(getter, origin, true)
-            if not okG then c = nil end
-        end
+                if Env.sneeky_wallbang then
+                    local targetParams = RaycastParams.new()
+                    targetParams.FilterType = Enum.RaycastFilterType.Include
+                    targetParams.FilterDescendantsInstances = cChar and {cChar} or {c}
+                    targetParams.IgnoreWater = true
+                    targetParams.RespectCanCollide = false
 
-        if c and c.Parent then
-            if not c.CanQuery then
-                pcall(function() c.CanQuery = true end)
-            end
-
-            -- Infantry: Sneaky-style instant 9e9 redirect; Vehicles/Tanks: AI-predicted lead + consistent speed
-            local aimPoint = c.Position
-            if isVehicleOrTurretShot and VehicleAimState.active and VehicleAimState.targetPart == c then
-                aimPoint = VehicleAimState.aimPos
-            end
-            local dirVec = aimPoint - origin
-            local unitDir = dirVec.Magnitude > 0.001 and dirVec.Unit or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
-            local shotSpeed = 9e9
-            if isVehicleOrTurretShot and not Env.sneeky_wallbang then
-                shotSpeed = validCastSpeed or origCastSpeed or 2500
-            end
-            local initVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
-
-            local useWallbang = (Env.sneeky_wallbang == true)
-            local targetParams, pierceFn = nil, nil
-            if useWallbang then
-                targetParams = RaycastParams.new()
-                targetParams.FilterType = Enum.RaycastFilterType.Include
-                targetParams.FilterDescendantsInstances = cChar and {c, cChar} or {c}
-                targetParams.IgnoreWater = true
-                targetParams.RespectCanCollide = false
-
-                pierceFn = function(_, rayResult)
-                    local hitInst = rayResult and rayResult.Instance
-                    if not hitInst then return true end
-                    if hitInst == c or (cChar and hitInst:IsDescendantOf(cChar)) then
-                        return false
-                    end
-                    return true
-                end
-            end
-
-            local hasOrigParams, origParams = false, nil
-            local hasOrigPierce, origPierce = false, nil
-            local hasOrigMaxDist, origMaxDist = false, nil
-            local hasOrigAccel, origAccel = false, nil
-            if type(castDataPacket) == "table" then
-                hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
-                hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
-                if useWallbang then
-                    hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
-                    hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
-                end
-                pcall(function()
-                    if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
-                    if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
-                    if useWallbang then
-                        if hasOrigParams then castDataPacket.RaycastParams = targetParams end
-                        if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
-                    end
-                end)
-            end
-
-            local okCast, castObj = pcall(oldFn, caster, origin, dirVec, initVel, castDataPacket, ...)
-
-            if type(castDataPacket) == "table" then
-                pcall(function()
-                    if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
-                    if hasOrigAccel then castDataPacket.Acceleration = origAccel end
-                    if useWallbang then
-                        if hasOrigParams then castDataPacket.RaycastParams = origParams end
-                        if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
-                    end
-                end)
-            end
-
-            inAcHandler = false
-            if okCast and type(castObj) == "table" then
-                pcall(function()
-                    if type(castObj.RayInfo) == "table" then
-                        castObj.RayInfo.MaxDistance = 9e9
-                        if useWallbang then
-                            castObj.RayInfo.Parameters = targetParams
-                            castObj.RayInfo.CanPierceCallback = pierceFn
+                    local pierceFn = function(_, rayResult)
+                        local hitInst = rayResult and rayResult.Instance
+                        if not hitInst then return true end
+                        if hitInst == c or (cChar and hitInst:IsDescendantOf(cChar)) then
+                            return false
                         end
+                        return true
                     end
-                    if type(castObj.SetAcceleration) == "function" then
-                        castObj:SetAcceleration(Vector3.zero)
+
+                    local hasOrigParams, origParams = false, nil
+                    local hasOrigPierce, origPierce = false, nil
+                    local hasOrigMaxDist, origMaxDist = false, nil
+                    local hasOrigAccel, origAccel = false, nil
+                    if type(castDataPacket) == "table" then
+                        hasOrigParams, origParams = pcall(function() return castDataPacket.RaycastParams end)
+                        hasOrigPierce, origPierce = pcall(function() return castDataPacket.CanPierceFunction end)
+                        hasOrigMaxDist, origMaxDist = pcall(function() return castDataPacket.MaxDistance end)
+                        hasOrigAccel, origAccel = pcall(function() return castDataPacket.Acceleration end)
+                        pcall(function()
+                            if hasOrigParams then castDataPacket.RaycastParams = targetParams end
+                            if hasOrigPierce then castDataPacket.CanPierceFunction = pierceFn end
+                            if hasOrigMaxDist then castDataPacket.MaxDistance = 9e9 end
+                            if hasOrigAccel then castDataPacket.Acceleration = Vector3.zero end
+                        end)
                     end
-                end)
-                if useWallbang then
-                    ActiveHomingCasts[#ActiveHomingCasts + 1] = {
-                        cast = castObj,
-                        target = c,
-                        entry = cPlr and PlayerCache[cPlr] or nil,
-                        mode = cMode or "HEAD",
-                        origin = origin,
-                        useWhitelist = true,
-                        params = targetParams,
-                        pierce = pierceFn,
-                        born = M.clock(),
-                    }
+
+                    local okCast, castObj = pcall(oldFn, caster, origin, dir, launchVel, castDataPacket, ...)
+
+                    if type(castDataPacket) == "table" then
+                        pcall(function()
+                            if hasOrigParams then castDataPacket.RaycastParams = origParams end
+                            if hasOrigPierce then castDataPacket.CanPierceFunction = origPierce end
+                            if hasOrigMaxDist then castDataPacket.MaxDistance = origMaxDist end
+                            if hasOrigAccel then castDataPacket.Acceleration = origAccel end
+                        end)
+                    end
+
+                    inAcHandler = false
+                    if okCast then
+                        if type(castObj) == "table" then
+                            pcall(function()
+                                if type(castObj.RayInfo) == "table" then
+                                    castObj.RayInfo.Parameters = targetParams
+                                    castObj.RayInfo.CanPierceCallback = pierceFn
+                                    castObj.RayInfo.MaxDistance = 9e9
+                                end
+                                if type(castObj.SetAcceleration) == "function" then
+                                    castObj:SetAcceleration(Vector3.zero)
+                                end
+                            end)
+                        end
+                        return castObj
+                    end
+                    return oldFn(caster, origin, dir, launchVel, castDataPacket, ...)
                 end
-                return castObj
+
+                local okCast, castObj = pcall(oldFn, caster, origin, dir, launchVel, castDataPacket, ...)
+                inAcHandler = false
+                if okCast then
+                    return castObj
+                end
+                return oldFn(caster, origin, dir, launchVel, castDataPacket, ...)
             end
-            return oldFn(caster, origin, dirVec, initVel, castDataPacket, ...)
         end
 
-        if Config.Active and isVehicleOrTurretShot and validCastSpeed then
-            local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
-                or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
-                or Vector3.new(0, 0, -1)
-            local launchVel = (type(velocity) == "number") and validCastSpeed or (dirUnit * validCastSpeed)
-            local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
-            inAcHandler = false
-            if okCast then
-                return castObj
+        -- Bullet Speed override for ALL local shots (tanks, vehicles, turrets, guns)
+        if Config.Active and Config.GunBulletSpeedEnabled and isLocalShotOrigin(origin) then
+            local desiredSpeed = GunMods.getEffSpeed()
+            if desiredSpeed and desiredSpeed > 1 then
+                GunMods.Stats.acSpeed += 1
+                local dirUnit = (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit)
+                    or (typeof(velocity) == "Vector3" and velocity.Magnitude > 0.001 and velocity.Unit)
+                    or Vector3.new(0, 0, -1)
+                local launchVel = (type(velocity) == "number") and desiredSpeed or (dirUnit * desiredSpeed)
+                local okCast, castObj = pcall(oldFn, caster, origin, direction, launchVel, castDataPacket, ...)
+                inAcHandler = false
+                if okCast then
+                    return castObj
+                end
+                return oldFn(caster, origin, direction, launchVel, castDataPacket, ...)
             end
-            return oldFn(caster, origin, direction, launchVel, castDataPacket, ...)
         end
 
         inAcHandler = false
@@ -7762,7 +7661,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addInputCard(
             G, 4,
             "⚡ Fire Rate Value (0 - inf)",
-            "Default 2400 RPM (auto-clamped to server-safe ceiling when Damage Guard is ON)",
+            "Type exact RPM (e.g. 500, 1000, 2400, or inf -> 7500 RPM)",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -7793,7 +7692,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addInputCard(
             G, 6,
             "💨 Bullet Speed Value (0 - inf)",
-            "Type projectile speed (auto-clamped to server-safe ceiling when Damage Guard is ON)",
+            "Type exact bullet speed (e.g. 5000, 20000, or inf -> 95000)",
             "GunBulletSpeedValue",
             function() return formatFovValue(Config.GunBulletSpeedValue) end,
             "5000 or inf",
