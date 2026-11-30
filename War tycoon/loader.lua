@@ -343,7 +343,6 @@ local DefaultConfig = {
     HideNameEnabled  = false,
     HideNameAlias    = "ANONYMOUS",
 
-    GunSafeDamageGuard    = true,
     GunFireRateEnabled    = false,
     GunFireRateValue      = 2400,
     GunBulletSpeedEnabled = false,
@@ -2593,7 +2592,7 @@ local function initPlayerCache()
     end)
 end
 
-local function getPredictedPartPos(part, entry, dtLead)
+local function getPredictedPartPos(part, entry, dtLead, origin, projSpeed)
     if not (part and part.Parent) then
         return Vector3.zero
     end
@@ -2621,7 +2620,42 @@ local function getPredictedPartPos(part, entry, dtLead)
     else
         vel = (asmVel.Magnitude >= obsVel.Magnitude) and asmVel or obsVel
     end
-    return basePos + vel * M.clamp(dtLead or lastCombatDt, 0, 0.06)
+
+    local speedMag = vel.Magnitude
+    if speedMag < 0.75 then
+        return basePos
+    end
+
+    -- AI adaptive lead time: combines projectile travel time + live network ping + enemy speed scaling
+    local pingSec = 0
+    pcall(function()
+        local p = Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+        if type(p) == "number" and p > 0 then
+            pingSec = M.clamp(p / 1000, 0.01, 0.25)
+        end
+    end)
+
+    local leadT = tonumber(dtLead) or lastCombatDt
+    if typeof(origin) == "Vector3" then
+        local dist = (basePos - origin).Magnitude
+        local effSpd = (type(projSpeed) == "number" and projSpeed > 50) and projSpeed or 2200
+        if effSpd < 1e6 then
+            leadT = (dist / effSpd) + (pingSec * 0.55)
+        else
+            leadT = pingSec * 0.55 + lastCombatDt
+        end
+    else
+        leadT = leadT + (pingSec * 0.45)
+    end
+    -- Scale max lead slightly higher for fast-moving vehicles/aircraft
+    local maxLead = (speedMag > 60) and 0.65 or 0.32
+    leadT = M.clamp(leadT, 0, maxLead)
+
+    local accel = (entry and entry.obsAccel) or Vector3.zero
+    if accel.Magnitude > 180 then
+        accel = accel.Unit * 180
+    end
+    return basePos + (vel * leadT) + (accel * (0.5 * leadT * leadT * 0.35))
 end
 
 local function solveBallisticIntercept(origin, targetPart, entry, projSpeed, gravityVec)
@@ -3100,7 +3134,6 @@ do
         return M.max(1, raw)
     end
 
-    -- Server-validated ActiveCast BulletSpeed cap (prevents 0-damage travel-time rejections on Tanks & Vehicles)
     function GunMods.resolveSafeCastSpeed(myVeh, origSpeed)
         if not (Config.Active and Config.GunBulletSpeedEnabled) then
             return nil
@@ -3108,37 +3141,11 @@ do
         local desired = GunMods.getEffSpeed()
         if not desired then return nil end
         local base = (type(origSpeed) == "number" and origSpeed > 1) and origSpeed or 2000
-        if not Config.GunSafeDamageGuard then
-            local target = M.max(base, desired)
-            return (target > base + 1) and target or nil
-        end
-        local maxMult = 1.12
-        local profiles = myVeh and VehWeaponProfiles[myVeh]
-        if type(profiles) == "table" and #profiles > 0 then
-            local bestDiff, bestKind = M.huge, nil
-            for i = 1, #profiles do
-                local pr = profiles[i]
-                if pr.origSpeed and pr.origSpeed > 1 then
-                    local diff = M.abs(pr.origSpeed - base)
-                    if diff < bestDiff then
-                        bestDiff = diff
-                        bestKind = pr.wKind
-                    end
-                end
-            end
-            if bestKind == "mg" and bestDiff <= 150 then
-                maxMult = 1.25
-            elseif bestKind == "explosive" then
-                maxMult = 1.12
-            elseif bestKind == "rocket" then
-                maxMult = 1.15
-            end
-        end
-        local capped = M.min(M.max(base, desired), base * maxMult)
-        if capped <= base + 1 then
+        local target = M.max(base, desired)
+        if target <= base + 1 then
             return nil
         end
-        return capped
+        return target
     end
 
     local function isSafeTable(tbl)
@@ -3247,8 +3254,7 @@ do
             return "firerate", "rate"
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
-        elseif (Config.GunSafeDamageGuard and wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl])
-            or ((not Config.GunSafeDamageGuard) and ALL_SPEED_KEY_SET[kl]) then
+        elseif wKind == "rocket" and ROCKET_SPEED_KEY_SET[kl] then
             return "speed", "speed"
         end
         return nil, nil
@@ -3277,18 +3283,18 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
+            -- Consistent War Tycoon server-accepted FireRate ceilings so tank cannons & miniguns deal 100% consistent damage
             local effDelay = M.max(0.008, M.min(origDelay, desiredDelay))
-            if Config.GunSafeDamageGuard then
-                local minValidDelay
-                if wKind == "explosive" then
-                    minValidDelay = M.max(origDelay / 1.18, M.min(origDelay, 0.05))
-                elseif wKind == "rocket" then
-                    minValidDelay = M.max(origDelay / 1.18, M.min(origDelay, 0.08))
-                else
-                    minValidDelay = M.max(origDelay / 1.45, M.min(origDelay, 0.015))
-                end
-                effDelay = M.max(effDelay, minValidDelay)
+            local minValidDelay
+            if wKind == "explosive" then
+                minValidDelay = M.max(origDelay / 1.12, M.min(origDelay, 0.06))
+            elseif wKind == "rocket" then
+                minValidDelay = M.max(origDelay / 1.12, M.min(origDelay, 0.10))
+            else
+                -- Tank Coax MG / Minigun: 1.15x ceiling prevents server rate-limit drops (0-damage hits)
+                minValidDelay = M.max(origDelay / 1.15, M.min(origDelay, 0.04))
             end
+            effDelay = M.max(effDelay, minValidDelay)
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return 60 / effDelay end
@@ -3296,10 +3302,7 @@ do
             if not Config.GunBulletSpeedEnabled then return nil end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            if Config.GunSafeDamageGuard then
-                return M.min(M.max(origVal, eff), origVal * 1.15)
-            end
-            return M.max(origVal, eff)
+            return M.min(M.max(origVal, eff), origVal * 1.15)
         end
         return nil
     end
@@ -3564,14 +3567,13 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v22 ==="}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE DUMP v23 ==="}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
-            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | Guard=%s FireRate=%s(%s) Speed=%s(%s)",
+            addLine(M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s) Speed=%s(%s)",
                 Core.ExecutorName, tostring(type(hookfunction) == "function"),
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
-                tostring(Config.GunSafeDamageGuard),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue)))
             addLine(M.fmtStr("VehMods: tracked=%d patchedKeys=%d | SilentAim=%s AutoTurret=%s | RocketRedir=%d",
@@ -4613,13 +4615,23 @@ local function startHomingAndVelocityLoops()
                     if prev and dt and dt > 0.0001 and dt < 0.25 then
                         local rawVel = (posNow - prev) / dt
                         if rawVel.Magnitude < 2500 then
-                            if entry.obsVel then
-                                entry.obsVel = entry.obsVel:Lerp(rawVel, 0.65)
+                            local prevVel = entry.obsVel
+                            if prevVel then
+                                local nextVel = prevVel:Lerp(rawVel, 0.60)
+                                local rawAcc = (nextVel - prevVel) / dt
+                                if rawAcc.Magnitude < 400 then
+                                    entry.obsAccel = entry.obsAccel and entry.obsAccel:Lerp(rawAcc, 0.35) or rawAcc
+                                else
+                                    entry.obsAccel = Vector3.zero
+                                end
+                                entry.obsVel = nextVel
                             else
                                 entry.obsVel = rawVel
+                                entry.obsAccel = Vector3.zero
                             end
                         else
                             entry.obsVel = nil
+                            entry.obsAccel = nil
                         end
                     end
                     entry.lastTrackPos = posNow
@@ -5104,16 +5116,20 @@ local function setupWarTycoonBulletHook()
                 pcall(function() c.CanQuery = true end)
             end
 
-            -- Infantry: Sneaky-style instant 9e9 redirect; Vehicles/Tanks: server-safe speed so tank shells deal 100% real damage
-            local dirVec = c.Position - origin
-            local unitDir = dirVec.Magnitude > 0.001 and dirVec.Unit or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
-            local shotSpeed = 9e9
-            if isVehicleOrTurretShot and Config.GunSafeDamageGuard then
-                shotSpeed = validCastSpeed or origCastSpeed or 2500
-            end
-            local initVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
-
+            -- AI-predicted target position based on enemy speed, acceleration, distance & ping
+            local targetEntry = cPlr and PlayerCache[cPlr] or nil
             local useWallbang = (Env.sneeky_wallbang == true)
+            local estDt = M.clamp(lastCombatDt, 0.008, 0.05)
+            local baseSpd = isVehicleOrTurretShot and (validCastSpeed or origCastSpeed or 2500) or 9e9
+            local predPos = getPredictedPartPos(c, targetEntry, estDt, origin, baseSpd)
+            local dirVec = predPos - origin
+            local dist = dirVec.Magnitude
+            local unitDir = dist > 0.001 and (dirVec / dist) or (typeof(direction) == "Vector3" and direction.Magnitude > 0.001 and direction.Unit or Vector3.new(0, 0, -1))
+
+            -- Keep single-frame raycast under Roblox 15,000-stud limit so Wallbang & Silent Aim never miss/fail
+            local stepDist = (dist <= 14000) and M.clamp(dist + 250, 500, 14500) or 14000
+            local shotSpeed = isVehicleOrTurretShot and (validCastSpeed or origCastSpeed or 2500) or (stepDist / estDt)
+            local initVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
             local targetParams, pierceFn = nil, nil
             if useWallbang then
                 targetParams = RaycastParams.new()
@@ -7707,51 +7723,33 @@ local function buildPlainHubUI(onRefresh, onKill)
         end)
     end)
 
-    -- Vehicles Tab (Clean: Server-Safe Damage Guard, Fire Rate, Bullet Speed, Revert & Live Dump)
+    -- Vehicles Tab (Clean: Fire Rate, Bullet Speed, Revert & Live Dump)
     do
         local G = Pages["Vehicles"]
         addStatusCard(
             G,
             1,
             "🚜 Vehicle, Tank, Heli, Ship, Sub & Minigun Mods",
-            "Fire Rate · Bullet Speed (Server-Safe Damage Guard prevents 0-damage rejections)",
+            "Fire Rate · Bullet Speed (Consistent real damage & instant revert on all vehicles)",
             Theme.CyberCyan
         )
 
         addToggleCard(
             G, 2,
-            "🛡️ Server-Safe Damage Guard (Anti-Zero-Dmg)",
-            "ON: Keeps Tank FireRate & BulletSpeed inside server tolerance so shots deal real damage",
-            "GunSafeDamageGuard",
-            function() return Config.GunSafeDamageGuard end,
-            function(v)
-                Config.GunSafeDamageGuard = v
-                if GunMods.hasAnyMod() then
-                    task.spawn(function()
-                        GunMods.restoreAll()
-                        GunMods.applyAll()
-                    end)
-                end
-            end,
-            "Vehicles", 10
-        )
-
-        addToggleCard(
-            G, 3,
             "🔥 Vehicle Fire Rate (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
-            "Real-damage RPM boost on ALL vehicles & tanks (1.18x explosive · 1.45x MG/Minigun)",
+            "Consistent real-damage RPM boost on ALL vehicles, tanks & miniguns",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
                 Config.GunFireRateEnabled = v
                 if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "firerate") end
             end,
-            "Vehicles", 45
+            "Vehicles", 25
         )
         addInputCard(
-            G, 4,
+            G, 3,
             "⚡ Fire Rate Value (0 - inf)",
-            "Default 2400 RPM (auto-clamped to server-safe ceiling when Damage Guard is ON)",
+            "Default 2400 RPM (consistent real damage across cannons, MGs & miniguns)",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -7764,11 +7762,11 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 85
+            "Vehicles", 65
         )
 
         addToggleCard(
-            G, 5,
+            G, 4,
             "🚀 Bullet Speed (Tanks / Vehicles / Helis / Planes / Ships / Subs / Miniguns)",
             "Accelerates shells, bullets, rockets & missiles via ActiveCast (instant revert)",
             "GunBulletSpeedEnabled",
@@ -7777,12 +7775,12 @@ local function buildPlainHubUI(onRefresh, onKill)
                 Config.GunBulletSpeedEnabled = v
                 if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "speed") end
             end,
-            "Vehicles", 135
+            "Vehicles", 115
         )
         addInputCard(
-            G, 6,
+            G, 5,
             "💨 Bullet Speed Value (0 - inf)",
-            "Type projectile speed (auto-clamped to server-safe ceiling when Damage Guard is ON)",
+            "Type projectile speed (e.g. 5000 or inf)",
             "GunBulletSpeedValue",
             function() return formatFovValue(Config.GunBulletSpeedValue) end,
             "5000 or inf",
@@ -7795,7 +7793,7 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 175
+            "Vehicles", 155
         )
 
         local RevertBtn = UILib.new("TextButton", {
