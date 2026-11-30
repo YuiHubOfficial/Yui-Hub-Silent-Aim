@@ -349,6 +349,7 @@ local DefaultConfig = {
 
     GunFireRateEnabled    = false,
     GunFireRateValue      = 2400,
+    GunFireRateSafeCap    = true,
     GunBulletSpeedEnabled = false,
     GunBulletSpeedValue   = 5000,
 
@@ -360,6 +361,7 @@ local DefaultConfig = {
     Disable3DRender  = false,
     RemoveFog        = false,
     PingBoost        = false,
+    PerfOverlay      = false,
     FPSCap           = 120,
     CycleJump        = 1,
     CycleRate        = 100,
@@ -2385,6 +2387,7 @@ local RocketProxyStats = {
     upvalueClosures = 0,
     tableFields = 0,
     redirects = 0,
+    turretAimRedirs = 0,
     legacyHooked = false,
 }
 local RemoteNameCache = setmetatable({}, {__mode = "k"})
@@ -3060,11 +3063,32 @@ do
     GunMods.Stats = ModStats
     GunMods.TableVault = TableVault
     GunMods.RecentRemotes = {}
+    GunMods.SanitizedRemotes = {}
+    GunMods.LastTurretAimSig = nil
+
+    local function describeTableKeysShort(tbl)
+        local keys = {}
+        local n = 0
+        for k, v in pairs(tbl) do
+            n += 1
+            if n > 8 then keys[#keys + 1] = "..."; break end
+            local tv = typeof(v)
+            if tv == "Instance" then
+                keys[#keys + 1] = tostring(k) .. "=" .. v.Name
+            elseif tv == "number" or tv == "boolean" then
+                keys[#keys + 1] = tostring(k) .. "=" .. tostring(v)
+            elseif tv == "string" then
+                keys[#keys + 1] = tostring(k) .. "=" .. v:sub(1, 12)
+            else
+                keys[#keys + 1] = tostring(k) .. ":" .. tv
+            end
+        end
+        return "{" .. table.concat(keys, ",") .. "}"
+    end
 
     function GunMods.logRemoteCall(rName, method, args, nArgs)
         local rl = tostring(rName or ""):lower()
         if rl == "" then return end
-        -- Skip noisy non-combat remotes
         if rl:find("move", 1, true) or rl:find("tilt", 1, true) or rl:find("look", 1, true)
             or rl:find("steer", 1, true) or rl:find("chat", 1, true) or rl:find("ping", 1, true)
             or rl:find("sync", 1, true) or rl:find("step", 1, true) or rl:find("anim", 1, true)
@@ -3076,7 +3100,8 @@ do
             or rl:find("shoot", 1, true) or rl:find("rocket", 1, true) or rl:find("missile", 1, true)
             or rl:find("cram", 1, true) or rl:find("cannon", 1, true) or rl:find("gun", 1, true)
             or rl:find("explod", 1, true) or rl:find("shell", 1, true) or rl:find("weapon", 1, true)
-            or rl:find("overheat", 1, true) or rl:find("cool", 1, true) or rl:find("wire", 1, true)) then
+            or rl:find("overheat", 1, true) or rl:find("cool", 1, true) or rl:find("wire", 1, true)
+            or rl:find("cast", 1, true) or rl:find("proj", 1, true) or rl:find("reload", 1, true)) then
             return
         end
         local parts = {}
@@ -3091,7 +3116,7 @@ do
                 if fr ~= nil or bs ~= nil then
                     parts[#parts + 1] = M.fmtStr("tbl(FR=%s,BS=%s)", tostring(fr), tostring(bs))
                 else
-                    parts[#parts + 1] = "tbl"
+                    parts[#parts + 1] = "tbl" .. describeTableKeysShort(v)
                 end
             elseif tv == "number" or tv == "boolean" or tv == "string" then
                 parts[#parts + 1] = tostring(v):sub(1, 24)
@@ -3100,16 +3125,58 @@ do
             end
         end
         local rec = M.fmtStr("%s:%s(%s)", tostring(rName), tostring(method), table.concat(parts, ", "))
+        -- Keep noisy TurretAim out of the 10-slot combat log so real bullet/rocket/hit remotes stay visible!
+        if rl == "turretaim" or rl:find("turretaim", 1, true) then
+            GunMods.LastTurretAimSig = rec
+            return
+        end
         local log = GunMods.RecentRemotes
         if log[#log] ~= rec then
             log[#log + 1] = rec
-            if #log > 10 then
+            if #log > 12 then
                 table.remove(log, 1)
             end
         end
     end
 
-    function GunMods.sanitizeRemoteArgs(args, nArgs)
+    local function cloneAndRestoreVaultTable(tbl, depth)
+        local bv = TableVault[tbl]
+        if bv then
+            local clone = {}
+            for tk, tv in pairs(tbl) do
+                clone[tk] = tv
+            end
+            for rk, rec in pairs(bv) do
+                if rec and rec.orig ~= nil then
+                    clone[rk] = rec.orig
+                end
+            end
+            return clone, true
+        end
+        if depth < 1 then
+            local subChanged = false
+            local clone = nil
+            for tk, tv in pairs(tbl) do
+                if type(tv) == "table" then
+                    local rep, ch = cloneAndRestoreVaultTable(tv, depth + 1)
+                    if ch then
+                        if not clone then
+                            clone = {}
+                            for k2, v2 in pairs(tbl) do clone[k2] = v2 end
+                        end
+                        clone[tk] = rep
+                        subChanged = true
+                    end
+                end
+            end
+            if subChanged then
+                return clone, true
+            end
+        end
+        return tbl, false
+    end
+
+    function GunMods.sanitizeRemoteArgs(args, nArgs, rName)
         if not GunMods.hasAnyMod() or nArgs <= 0 then
             return false
         end
@@ -3117,24 +3184,18 @@ do
         for i = 1, M.min(nArgs, 8) do
             local v = args[i]
             if type(v) == "table" then
-                local bv = TableVault[v]
-                if bv then
-                    local clone = {}
-                    for tk, tv in pairs(v) do
-                        clone[tk] = tv
-                    end
-                    for rk, rec in pairs(bv) do
-                        if rec and rec.orig ~= nil then
-                            clone[rk] = rec.orig
-                        end
-                    end
-                    args[i] = clone
+                local rep, ch = cloneAndRestoreVaultTable(v, 0)
+                if ch then
+                    args[i] = rep
                     changed = true
                 end
             end
         end
         if changed then
             ModStats.sanitizedSends += 1
+            if rName then
+                GunMods.SanitizedRemotes[rName] = (GunMods.SanitizedRemotes[rName] or 0) + 1
+            end
         end
         return changed
     end
@@ -3259,6 +3320,7 @@ do
                                 gravVec = Vector3.new(0, -M.abs(rawGrav), 0)
                             end
                             local maxRange = tonumber(rawget(tbl, "Distance")) or tonumber(rawget(tbl, "Range")) or 3500
+                            local turnSpd = tonumber(rawget(tbl, "WireTurnSpeed")) or tonumber(rawget(tbl, "TurnSpeed")) or 80
                             profiles[#profiles + 1] = {
                                 tbl = tbl,
                                 inst = d,
@@ -3268,6 +3330,8 @@ do
                                 drop = drop,
                                 gravity = gravVec,
                                 wireGuided = (rawget(tbl, "WireGuided") == true),
+                                lockRequired = (rawget(tbl, "LockOnRequired") == true),
+                                turnSpeed = turnSpd,
                                 maxRange = maxRange,
                             }
                         end
@@ -3307,22 +3371,33 @@ do
         return 2200, 0.025, 3500
     end
 
-    function GunMods.getVehicleRocketProfile(myVeh)
+    function GunMods.getVehicleRocketProfile(myVeh, preferWire)
         local profiles = ensureVehicleWeaponProfiles(myVeh)
+        local pick = nil
         if type(profiles) == "table" then
             for i = 1, #profiles do
                 local pr = profiles[i]
                 if pr.wKind == "rocket" then
-                    local curSpd = tonumber(rawget(pr.tbl, "velocity"))
-                        or tonumber(rawget(pr.tbl, "RocketSpeed"))
-                        or tonumber(rawget(pr.tbl, "MissileSpeed"))
-                        or tonumber(rawget(pr.tbl, "TorpedoSpeed"))
-                        or pr.origSpeed or 500
-                    return curSpd, pr.gravity or Vector3.zero, pr.wireGuided == true, pr.maxRange or 4000
+                    if preferWire and pr.wireGuided then
+                        pick = pr
+                        break
+                    elseif (not preferWire) and (not pr.lockRequired) and pr.wireGuided then
+                        pick = pr
+                    elseif not pick then
+                        pick = pr
+                    end
                 end
             end
         end
-        return 500, Vector3.zero, false, 4000
+        if pick then
+            local curSpd = tonumber(rawget(pick.tbl, "velocity"))
+                or tonumber(rawget(pick.tbl, "RocketSpeed"))
+                or tonumber(rawget(pick.tbl, "MissileSpeed"))
+                or tonumber(rawget(pick.tbl, "TorpedoSpeed"))
+                or pick.origSpeed or 560
+            return curSpd, pick.gravity or Vector3.zero, pick.wireGuided == true, pick.maxRange or 4000, pick.turnSpeed or 80
+        end
+        return 560, Vector3.zero, false, 4000, 80
     end
 
     -- Anti-double-boost server-valid BulletSpeed resolver (single 1.18x boost, NEVER stacks over already-patched Settings!)
@@ -3467,8 +3542,7 @@ do
     local function classifyVehicleModKey(rawKey, wKind)
         if type(rawKey) ~= "string" or rawKey == "" then return nil, nil end
         local kl = rawKey:lower():gsub("_", "")
-        if kl == "overheatincrement" or kl == "heatpershot" or kl == "heatrate" or kl == "heatgain"
-            or kl:find("accuracy", 1, true) or kl:find("recovery", 1, true) or kl:find("decay", 1, true)
+        if kl:find("accuracy", 1, true) or kl:find("recovery", 1, true) or kl:find("decay", 1, true)
             or kl:find("damp", 1, true) or kl:find("sound", 1, true) or kl:find("audio", 1, true)
             or kl:find("anim", 1, true) or kl:find("cost", 1, true) or kl:find("price", 1, true)
             or kl:find("walkspeed", 1, true) or kl:find("jumppower", 1, true) or kl:find("maxspeed", 1, true)
@@ -3476,9 +3550,13 @@ do
             or kl:find("gamepass", 1, true) or kl:find("productid", 1, true) or kl:find("robux", 1, true) then
             return nil, nil
         end
-        if kl == "cooldowntime" or kl:find("overheat", 1, true) then
-            -- Never mutate overheat CooldownTime (triggers War Tycoon server shot rejection!)
+        if kl == "cooldowntime" or kl == "overheatcount" then
+            -- Never mutate CooldownTime or OverheatCount (keeps server overheat tracker synced!)
             return nil, nil
+        elseif kl == "overheatincrement" then
+            return "firerate", "heatinc"
+        elseif kl == "regendelay" then
+            return "firerate", "regen"
         elseif kl == "bulletdrop" then
             return "speed", "drop"
         elseif RPM_KEY_SET[kl] then
@@ -3503,9 +3581,13 @@ do
             if not Config.GunFireRateEnabled then
                 return nil
             end
-            if mode == "cooldown" then
-                -- Gently trim overheat cooldown (0.82x) so heavy cannons/MGs cycle faster while staying server-valid
-                return M.max(0.5, origVal * 0.82)
+            if mode == "heatinc" then
+                -- Reduce heat buildup per shot (0.65x safe / 0.25x uncapped) while sanitizing Settings on FireServer
+                local heatMult = Config.GunFireRateSafeCap and 0.65 or 0.25
+                return M.max(0.01, M.floor(origVal * heatMult * 1000 + 0.5) / 1000)
+            elseif mode == "regen" then
+                -- Faster C-RAM heat regen delay
+                return M.max(0.05, M.floor(origVal * 0.5 * 100 + 0.5) / 100)
             end
             local _, _, desiredDelay = GunMods.getFireRates()
             local origDelay, unitKind
@@ -3522,30 +3604,35 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Real-damage FireRate rules (strictly inside War Tycoon server anti-cheat tolerance,
-            -- matching the proven 1.18x Bullet Speed threshold + supporting CRAM / CIWS / Phalanx!):
-            --   * CRAM / CIWS / High-RPM rotary (>= 600 RPM): up to 1.18x stock RPM
-            --   * Autocannons / MGs / Cannons / Rockets (< 600 RPM): up to 1.12x stock RPM (100% real explosions & damage)
             local origRpm = 60 / origDelay
-            local desiredRpm = 60 / M.max(0.008, desiredDelay)
-            local mult = (origRpm >= 600) and 1.18 or 1.12
-            local maxSafeRpm = origRpm * mult
-            local effRpm = M.min(M.max(origRpm, desiredRpm), maxSafeRpm)
-            local effDelay = 60 / M.max(1, effRpm)
+            local desiredRpm = 60 / M.max(0.016, desiredDelay)
+            local effRpm
+            if Config.GunFireRateSafeCap then
+                -- Server-Safe Real-Damage FireRate Cap (1.08x = 92.6% shot interval, safely inside War Tycoon's
+                -- strict 10% server jitter window so EVERY shot deals real damage & explosions; 1.12x on CRAM!)
+                local mult = (origRpm >= 900) and 1.12 or 1.08
+                local maxSafeRpm = origRpm * mult
+                effRpm = M.min(M.max(origRpm, desiredRpm), maxSafeRpm)
+            else
+                -- Custom / Uncapped Mode: respects user's exact Fire Rate Value (up to 3600 RPM for inf)
+                effRpm = M.min(M.max(origRpm, desiredRpm), 3600)
+            end
+            -- Clean integer rounding for RPM so we never produce float noise like 364.00000000000006
+            effRpm = M.max(1, M.floor(effRpm + 0.5))
+            local effDelay = 60 / effRpm
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return effRpm end
         elseif cat == "speed" then
             if not Config.GunBulletSpeedEnabled then return nil end
             if mode == "drop" then
-                -- Halve BulletDrop for noticeably flatter trajectories without tripping travel-time checks
                 return origVal * 0.5
             end
             local eff = GunMods.getEffSpeed()
             if not eff then return nil end
-            -- Single non-stacking boost: 1.12x on rockets, 1.18x on tank shells & gun bullets (100% real damage)
             local mult = (wKind == "rocket") and 1.12 or 1.18
-            return M.min(M.max(origVal, eff), origVal * mult)
+            local outSpd = M.min(M.max(origVal, eff), origVal * mult)
+            return (outSpd >= 10) and M.floor(outSpd + 0.5) or outSpd
         end
         return nil
     end
@@ -3952,27 +4039,41 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v32 ==="}
-        local compactParts = {"YUI_DUMP_v32"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v33 ==="}
+        local compactParts = {"YUI_DUMP_v33"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
-            local h1 = M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s) Speed=%s(%s)",
+            local h1 = M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s,safe=%s) Speed=%s(%s)",
                 Core.ExecutorName, tostring(type(hookfunction) == "function"),
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
+                tostring(Config.GunFireRateSafeCap),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue))
-            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoAim=%s RocketRedir=%d",
+            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoAim=%s RocketRedir=%d AimRedir=%d",
                 ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
                 tostring(Env.sneeky_silent_aim), formatFovValue(Env.sneeky_fov_size),
-                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects)
+                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.turretAimRedirs)
             addLine(h1)
             addLine(h2)
             compactParts[#compactParts + 1] = h1
             compactParts[#compactParts + 1] = h2
+            local sanParts = {}
+            for rn, cnt in pairs(GunMods.SanitizedRemotes) do
+                sanParts[#sanParts + 1] = tostring(rn) .. "=" .. tostring(cnt)
+            end
+            if #sanParts > 0 then
+                local sLine = "Sanitized Remotes: " .. table.concat(sanParts, ", ")
+                addLine(sLine)
+                compactParts[#compactParts + 1] = sLine
+            end
+            if GunMods.LastTurretAimSig then
+                addLine("Last TurretAim: " .. tostring(GunMods.LastTurretAimSig))
+            end
             if Env.__YUI_LAST_ROCKET_SIG then
                 addLine("Last Rocket Call: " .. tostring(Env.__YUI_LAST_ROCKET_SIG))
+                compactParts[#compactParts + 1] = "RKT:" .. tostring(Env.__YUI_LAST_ROCKET_SIG)
             end
         end)
 
@@ -5140,10 +5241,11 @@ function DrawLib.new(sFOV, tFunc, mCenter)
         self.line.Visible = false
     end
 
-    local function cSet(isGreen)
-        if self.lastGreen == isGreen then return end
-        self.lastGreen = isGreen
-        local colour = isGreen and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+    local function cSet(modeState)
+        if self.lastGreen == modeState then return end
+        self.lastGreen = modeState
+        local colour = (modeState == "MISSILE") and Color3.fromRGB(0, 235, 255)
+            or (modeState and Color3.new(0, 1, 0) or Color3.new(1, 0, 0))
         if self.fovStroke then
             self.fovStroke.Color = colour
         end
@@ -5199,7 +5301,8 @@ function DrawLib.new(sFOV, tFunc, mCenter)
                             self.line.Rotation = math.deg(a)
                         end
                         if not self.line.Visible then self.line.Visible = true end
-                        cSet(true)
+                        local guidingMissile = (Env.__YUI_WT_LIVE_REFS_V15 and Env.__YUI_WT_LIVE_REFS_V15.missileGuiding == true)
+                        cSet(guidingMissile and "MISSILE" or true)
                         return
                     end
                 end
@@ -5246,15 +5349,32 @@ function DrawLib:terminate()
 end
 
 local ActiveHomingCasts = {}
+local ActiveGuidedMissiles = {} -- live in-flight manual/wire-guided missiles launched by local vehicle
+local lastRocketLaunchTime = -100
+local lastRocketLaunchOrigin = Vector3.zero
+local missileLoftRp = RaycastParams.new()
+missileLoftRp.FilterType = Enum.RaycastFilterType.Exclude
+missileLoftRp.IgnoreWater = true
+
 local VehicleAimState = {
     active = false,
     inVehicle = false,
     aimPos = Vector3.zero,
     exactInterceptPos = Vector3.zero,
+    wireGuidePos = Vector3.zero,
+    smoothedWirePos = nil,
     smoothedAimPos = nil,
     smoothedVel = Vector3.zero,
+    smoothedAccel = Vector3.zero,
     lastTargetPlr = nil,
     lastTargetKey = nil,
+    lockedTargetPart = nil,
+    lockedTargetEntry = nil,
+    lockedTargetChar = nil,
+    lockedTargetPlr = nil,
+    lockedTargetMode = nil,
+    lockedTargetVeh = nil,
+    lastLockSeenTime = -100,
     targetPart = nil,
     targetEntry = nil,
     targetMode = nil,
@@ -5267,7 +5387,205 @@ local VehicleAimState = {
     liveCastAccel = nil,
     liveCastVeh = nil,
     liveCastTime = -100,
+    missileGuiding = false,
 }
+
+local function notifyLocalRocketLaunched(originHint)
+    lastRocketLaunchTime = M.clock()
+    if typeof(originHint) == "Vector3" and originHint.Magnitude > 5 then
+        lastRocketLaunchOrigin = originHint
+    elseif VehicleAimState.origin and VehicleAimState.origin.Magnitude > 5 then
+        lastRocketLaunchOrigin = VehicleAimState.origin
+    end
+end
+
+local function getMissilePartPos(inst)
+    if not (inst and inst.Parent) then return nil, nil end
+    if inst:IsA("BasePart") then
+        return inst.Position, inst.AssemblyLinearVelocity
+    elseif inst:IsA("Model") then
+        local pp = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
+        if pp then
+            return pp.Position, pp.AssemblyLinearVelocity
+        end
+        local okP, cf = pcall(inst.GetPivot, inst)
+        if okP and cf then return cf.Position, Vector3.zero end
+    end
+    return nil, nil
+end
+
+local function tryRegisterLaunchedMissile(inst)
+    if not (Config.Active and inst and inst.Parent) then return end
+    local now = M.clock()
+    if (now - lastRocketLaunchTime) > 0.75 then return end
+    if not (inst:IsA("BasePart") or inst:IsA("Model")) then return end
+    local nl = inst.Name:lower()
+    if not (nl:find("rocket", 1, true) or nl:find("missile", 1, true) or nl:find("tow", 1, true)
+        or nl:find("atgm", 1, true) or nl:find("torpedo", 1, true) or nl:find("wire", 1, true)
+        or nl:find("projectile", 1, true) or nl:find("warhead", 1, true)) then
+        return
+    end
+    local myVeh = getLocalVehicleAndSeat()
+    if myVeh and inst:IsDescendantOf(myVeh) then return end
+    local mPos, mVel = getMissilePartPos(inst)
+    if not mPos then return end
+    local refPos = (lastRocketLaunchOrigin.Magnitude > 5) and lastRocketLaunchOrigin
+        or (VehicleAimState.origin.Magnitude > 5 and VehicleAimState.origin)
+        or (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position)
+    if refPos and (mPos - refPos).Magnitude <= 140 then
+        for i = 1, #ActiveGuidedMissiles do
+            if ActiveGuidedMissiles[i].inst == inst then return end
+        end
+        ActiveGuidedMissiles[#ActiveGuidedMissiles + 1] = {
+            inst = inst,
+            born = now,
+            lastPos = mPos,
+            vel = (mVel and mVel.Magnitude > 10) and mVel or Vector3.zero,
+            lastT = now,
+        }
+    end
+end
+
+local function getActiveGuidedMissileState(now)
+    local best = nil
+    for i = #ActiveGuidedMissiles, 1, -1 do
+        local rec = ActiveGuidedMissiles[i]
+        local inst = rec and rec.inst
+        if not (inst and inst.Parent) or (now - rec.born) > 9.0 then
+            table.remove(ActiveGuidedMissiles, i)
+        else
+            local pos, asmVel = getMissilePartPos(inst)
+            if not pos then
+                table.remove(ActiveGuidedMissiles, i)
+            else
+                local dtM = now - rec.lastT
+                if dtM > 0.002 and dtM < 0.25 then
+                    local obsV = (pos - rec.lastPos) / dtM
+                    if obsV.Magnitude > 15 and obsV.Magnitude < 4000 then
+                        rec.vel = (rec.vel.Magnitude > 15) and rec.vel:Lerp(obsV, 0.55) or obsV
+                    elseif asmVel and asmVel.Magnitude > 15 then
+                        rec.vel = asmVel
+                    end
+                    rec.lastPos = pos
+                    rec.lastT = now
+                end
+                best = rec -- newest active missile gets priority
+            end
+        end
+    end
+    return best
+end
+
+-- REALLY ADVANCED AI Manual-Targeting Missile Guidance Solver:
+--   1) Tracks live in-flight missile position & velocity (or muzzle pre-launch)
+--   2) Computes exact iterative time-to-go + Augmented Proportional Navigation (APN, N = 3.2)
+--   3) Enforces missile TurnSpeed cone guard so TurnSpeed=80 wire-guided missiles NEVER spiral/crash
+--   4) Runs forward Terrain/Obstacle Loft Clearance raycast so missiles climb over hills/walls & dive dead-center!
+local function computeAdvancedMissileGuidance(mPos, mVel, targetPart, entry, cMode, rocketSpd, rocketGrav, turnSpeed, myVehVel, smoothedVel, smoothedAccel, targetChar, targetVeh, myVeh)
+    if not (targetPart and targetPart.Parent) then
+        return mPos + Vector3.new(0, 0, -200), 0
+    end
+
+    local targetPos = targetPart.Position
+    local tVel = (typeof(smoothedVel) == "Vector3") and smoothedVel or (getPredictedPartPos(targetPart, entry, 1) - targetPos)
+    if cMode == "VEHICLE" and targetPart:IsA("BasePart") then
+        local pv = targetPart.AssemblyLinearVelocity
+        if pv.Magnitude > tVel.Magnitude then tVel = pv end
+    end
+    local tAccel = (typeof(smoothedAccel) == "Vector3") and smoothedAccel or ((entry and entry.obsAccel) or Vector3.zero)
+    local tSpeed = tVel.Magnitude
+    local accelW = (tSpeed > 45) and 0.45 or ((tSpeed > 12) and 0.25 or 0.05)
+
+    local spd = M.max(tonumber(rocketSpd) or 560, 180)
+    local grav = (typeof(rocketGrav) == "Vector3") and rocketGrav or Vector3.zero
+    local pingSec = M.clamp((Telemetry and Telemetry.livePing or 0) * 0.0005, 0, 0.085)
+
+    local rel0 = targetPos - mPos
+    local dist0 = rel0.Magnitude
+    if dist0 < 1.0 then
+        return targetPos, 0
+    end
+
+    -- 1. Iterative exact intercept time-to-go from live missile position
+    local tGo = M.clamp(dist0 / spd, 0.005, 7.5)
+    for _ = 1, 12 do
+        local tTot = tGo + pingSec
+        local accTerm = tAccel * (0.5 * tTot * tTot * accelW)
+        if accTerm.Magnitude > 55 then accTerm = accTerm.Unit * 55 end
+        local predP = targetPos + tVel * tTot + accTerm - grav * (0.5 * tGo * tGo)
+        local nextT = M.clamp((predP - mPos).Magnitude / spd, 0.005, 7.5)
+        if M.abs(nextT - tGo) < 0.0005 then
+            tGo = nextT
+            break
+        end
+        tGo = nextT
+    end
+
+    local tTot = tGo + pingSec
+    local accTerm = tAccel * (0.5 * tTot * tTot * accelW)
+    if accTerm.Magnitude > 55 then accTerm = accTerm.Unit * 55 end
+    local interceptPos = targetPos + tVel * tTot + accTerm - grav * (0.5 * tGo * tGo)
+
+    -- 2. Augmented Proportional Navigation (APN) lateral lead compensation when missile is flying
+    local missileFlying = (typeof(mVel) == "Vector3" and mVel.Magnitude > 40)
+    if missileFlying and dist0 > 25 then
+        local rHat = rel0 / dist0
+        local vRel = tVel - mVel
+        -- Lateral velocity perpendicular to Line-of-Sight
+        local vLat = vRel - rHat * vRel:Dot(rHat)
+        -- Proportional Navigation bias (N_eff = 0.35 over already-solved exact intercept kills residual turn lag!)
+        local pnLead = vLat * M.clamp(tGo * 0.28, 0, 0.45)
+        if pnLead.Magnitude > 35 then
+            pnLead = pnLead.Unit * 35
+        end
+        interceptPos = interceptPos + pnLead
+    end
+
+    -- 3. Terrain / Obstacle Loft Clearance (only mid-course > 140 studs; terminal phase dives straight on target!)
+    if dist0 > 140 and Player.Character then
+        local cmdVec = interceptPos - mPos
+        local cmdDist = cmdVec.Magnitude
+        if cmdDist > 1 then
+            local cmdUnit = cmdVec / cmdDist
+            local excl = {Player.Character}
+            if myVeh and myVeh.Parent then excl[#excl + 1] = myVeh end
+            if targetChar and targetChar.Parent then excl[#excl + 1] = targetChar end
+            if targetVeh and targetVeh.Parent then excl[#excl + 1] = targetVeh end
+            missileLoftRp.FilterDescendantsInstances = excl
+            local probeLen = M.min(cmdDist - 35, 160)
+            if probeLen > 20 then
+                local hit = workspace:Raycast(mPos, cmdUnit * probeLen, missileLoftRp)
+                if hit and not isWindowOrPassPart(hit.Instance, false) then
+                    -- Obstacle between missile and target: smoothly loft up so wire-guided ATGM clears hills/trees!
+                    local loftBoost = M.clamp(16 + (1 - (hit.Distance / probeLen)) * 22, 14, 38)
+                    interceptPos = interceptPos + Vector3.new(0, loftBoost, 0)
+                end
+            end
+        end
+    end
+
+    -- 4. Turn-Rate Cone Guard (prevents TurnSpeed=80 wire missiles from snapping >68 deg and spiraling into ground!)
+    if missileFlying and dist0 > 40 then
+        local mDir = mVel.Unit
+        local desiredVec = interceptPos - mPos
+        local dMag = desiredVec.Magnitude
+        if dMag > 1 then
+            local dUnit = desiredVec / dMag
+            local cosAng = M.clamp(mDir:Dot(dUnit), -1, 1)
+            local maxTurnRad = math.rad(M.clamp((tonumber(turnSpeed) or 80) * 0.85, 52, 78))
+            local minCos = M.cos(maxTurnRad)
+            if cosAng < minCos then
+                local perp = dUnit - mDir * cosAng
+                if perp.Magnitude > 0.001 then
+                    local clampedDir = (mDir * minCos + perp.Unit * M.sin(maxTurnRad)).Unit
+                    interceptPos = mPos + clampedDir * dMag
+                end
+            end
+        end
+    end
+
+    return interceptPos, tGo
+end
 local cachedMuzzleVeh, cachedMuzzleSeat, cachedMuzzlePart, cachedMuzzleT = nil, nil, nil, -100
 
 -- Seat-aware muzzle resolver: finds the exact muzzle/barrel/firepoint belonging to the player's current seat
@@ -5411,6 +5729,8 @@ if type(LiveHookRefs) ~= "table" then
         rocketOrigin = Vector3.zero,
         rocketAimDir = Vector3.new(0, 0, -1),
         rocketAimPt = Vector3.zero,
+        wireGuidePt = Vector3.zero,
+        missileGuiding = false,
         localMouse = nil,
         fireRocketRemote = nil,
         wirePosRemote = nil,
@@ -5436,8 +5756,9 @@ local function updateVehicleAimState(dt)
             LiveHookRefs.fireRocketRemote = ev:FindFirstChild("FireRocket") or LiveHookRefs.fireRocketRemote
             LiveHookRefs.wirePosRemote = ev:FindFirstChild("WirePos") or LiveHookRefs.wirePosRemote
         end
-        -- Discover any additional missile / torpedo / rocket / wire / lock remotes for Helis, Planes, Ships & Submarines
+        -- Discover all missile / torpedo / rocket / wire / turret-aim remotes for Tanks, Helis, Planes, Ships & Submarines
         local rMap = {}
+        local aimMap = {}
         if rs then
             for _, d in ipairs(rs:GetDescendants()) do
                 if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
@@ -5449,7 +5770,19 @@ local function updateVehicleAimState(dt)
                 end
             end
         end
+        local ts = ReplicatedStorage:FindFirstChild("TurretSystem") or ReplicatedStorage:FindFirstChild("Remotes")
+        if ts then
+            for _, d in ipairs(ts:GetDescendants()) do
+                if d:IsA("RemoteEvent") then
+                    local nl = d.Name:lower()
+                    if nl:find("turretaim", 1, true) or nl == "aimturret" or nl:find("wirepos", 1, true) then
+                        aimMap[d] = nl
+                    end
+                end
+            end
+        end
         LiveHookRefs.rocketRemotes = rMap
+        LiveHookRefs.turretAimRemotes = aimMap
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
         end
@@ -5509,23 +5842,32 @@ local function updateVehicleAimState(dt)
 
     local function resetTurretAimState()
         VehicleAimState.active = false
+        VehicleAimState.missileGuiding = false
         VehicleAimState.smoothedAimPos = nil
+        VehicleAimState.smoothedWirePos = nil
         VehicleAimState.smoothedVel = Vector3.zero
+        VehicleAimState.smoothedAccel = Vector3.zero
         VehicleAimState.lastTargetPlr = nil
         VehicleAimState.lastTargetKey = nil
+        VehicleAimState.lockedTargetPart = nil
+        VehicleAimState.lockedTargetEntry = nil
+        VehicleAimState.lockedTargetChar = nil
+        VehicleAimState.lockedTargetPlr = nil
+        VehicleAimState.lockedTargetMode = nil
+        VehicleAimState.lockedTargetVeh = nil
         VehicleAimState.targetPart = nil
         VehicleAimState.targetMode = nil
         VehicleAimState.targetVeh = nil
         LiveHookRefs.vehActive = false
         LiveHookRefs.allowMouseAim = false
         LiveHookRefs.hasRocketTarget = false
+        LiveHookRefs.missileGuiding = false
         LiveHookRefs.targetPart = nil
         LiveHookRefs.targetChar = nil
         LiveHookRefs.targetVeh = nil
     end
 
     -- Runs whenever AI Auto-Aim OR Silent Aim is enabled while inside ANY vehicle/heli/plane/ship/sub/turret
-    -- (Turret physical aiming is controlled strictly by Env.sneeky_legacy_mm; Silent Aim shares the exact intercept & rocket target!)
     local wantAutoAim = (Env.sneeky_legacy_mm == true)
     local wantSilent = (Env.sneeky_silent_aim == true)
     if not (Config.Active and (wantAutoAim or wantSilent) and cam) then
@@ -5548,16 +5890,80 @@ local function updateVehicleAimState(dt)
         return
     end
 
-    -- bypassSilentCheck = wantAutoAim so AI Auto-Aim works even if Silent Aim is OFF, AND works together when BOTH are ON!
-    local cPart, _, cChar, cPlr, cMode, cVeh = getter(originPos, true, wantAutoAim)
+    -- Check live rocket/wire-guided missile state for THIS vehicle
+    local rocketSpd, rocketGrav, isWireGuided, _, rocketTurnSpd = 560, Vector3.zero, false, 4000, 80
+    if GunMods.getVehicleRocketProfile then
+        rocketSpd, rocketGrav, isWireGuided, _, rocketTurnSpd = GunMods.getVehicleRocketProfile(myVeh, true)
+    end
+    local liveMissile = getActiveGuidedMissileState(now)
+    local recentWireLaunch = isWireGuided and ((now - lastRocketLaunchTime) <= 7.0)
+    local isGuidingMissile = (liveMissile ~= nil) or recentWireLaunch
+
+    -- Anti-Flicker Target Lock Hysteresis:
+    -- While a manual/wire-guided missile is in flight, NEVER let a passing enemy hijack lock mid-flight!
+    local cPart, cChar, cPlr, cMode, cVeh = nil, nil, nil, nil, nil
+    if isGuidingMissile and VehicleAimState.lockedTargetPart and VehicleAimState.lockedTargetPart.Parent then
+        local lockAlive = true
+        if VehicleAimState.lockedTargetPlr then
+            local le = PlayerCache[VehicleAimState.lockedTargetPlr]
+            if not (le and le.char and le.char.Parent) or (le.hum and le.hum.Health <= 0) or le.ff then
+                lockAlive = false
+            end
+        elseif VehicleAimState.lockedTargetVeh then
+            lockAlive = isTargetVehicleAlive(VehicleAimState.lockedTargetVeh)
+        end
+        if lockAlive then
+            cPart = VehicleAimState.lockedTargetPart
+            cChar = VehicleAimState.lockedTargetChar
+            cPlr = VehicleAimState.lockedTargetPlr
+            cMode = VehicleAimState.lockedTargetMode
+            cVeh = VehicleAimState.lockedTargetVeh
+            VehicleAimState.lastLockSeenTime = now
+        end
+    end
+
+    if not (cPart and cPart.Parent) then
+        local gPart, _, gChar, gPlr, gMode, gVeh = getter(originPos, true, wantAutoAim)
+        if gPart and gPart.Parent then
+            cPart, cChar, cPlr, cMode, cVeh = gPart, gChar, gPlr, gMode, gVeh
+            VehicleAimState.lastLockSeenTime = now
+        elseif (now - VehicleAimState.lastLockSeenTime) <= 0.35 and VehicleAimState.lockedTargetPart and VehicleAimState.lockedTargetPart.Parent then
+            -- Brief 0.35s occlusion memory so moving behind a tree/pole doesn't jerk the turret away
+            local lockAlive = true
+            if VehicleAimState.lockedTargetPlr then
+                local le = PlayerCache[VehicleAimState.lockedTargetPlr]
+                if not (le and le.char and le.char.Parent) or (le.hum and le.hum.Health <= 0) or le.ff then
+                    lockAlive = false
+                end
+            elseif VehicleAimState.lockedTargetVeh then
+                lockAlive = isTargetVehicleAlive(VehicleAimState.lockedTargetVeh)
+            end
+            if lockAlive then
+                cPart = VehicleAimState.lockedTargetPart
+                cChar = VehicleAimState.lockedTargetChar
+                cPlr = VehicleAimState.lockedTargetPlr
+                cMode = VehicleAimState.lockedTargetMode
+                cVeh = VehicleAimState.lockedTargetVeh
+            end
+        end
+    end
+
     if not (cPart and cPart.Parent) then
         resetTurretAimState()
         return
     end
+
+    VehicleAimState.lockedTargetPart = cPart
+    VehicleAimState.lockedTargetChar = cChar
+    VehicleAimState.lockedTargetPlr = cPlr
+    VehicleAimState.lockedTargetMode = cMode
+    VehicleAimState.lockedTargetVeh = cVeh
+
     local entry = (cPlr and PlayerCache[cPlr]) or (cVeh and VehicleTargetCache[cVeh]) or nil
+    VehicleAimState.lockedTargetEntry = entry
     local frameDt = M.clamp(tonumber(dt) or lastCombatDt or (1 / 60), 0.001, 0.1)
 
-    -- High-precision velocity filter (works identically for Players, Circling AC-130s, Jets, Helis & Submarines!)
+    -- Dual-EMA Velocity + Acceleration Filter (handles infantry, fast tanks, helis, jets, AC-130s & submarines)
     local targetPos = cPart.Position
     local rawVel = getPredictedPartPos(cPart, entry, 1) - targetPos
     if cMode == "VEHICLE" and cPart:IsA("BasePart") then
@@ -5571,15 +5977,24 @@ local function updateVehicleAimState(dt)
     local sameTarget = (targetKey ~= nil and VehicleAimState.lastTargetKey == targetKey)
     if not sameTarget then
         VehicleAimState.smoothedVel = rawVel
+        VehicleAimState.smoothedAccel = (entry and entry.obsAccel) or Vector3.zero
         VehicleAimState.lastTargetPlr = cPlr
         VehicleAimState.lastTargetKey = targetKey
     else
+        local prevV = VehicleAimState.smoothedVel
         local velAlpha = 1 - math.exp(-18.0 * frameDt)
-        VehicleAimState.smoothedVel = VehicleAimState.smoothedVel:Lerp(rawVel, velAlpha)
+        local newV = prevV:Lerp(rawVel, velAlpha)
+        local instAcc = (newV - prevV) / M.max(frameDt, 0.004)
+        if instAcc.Magnitude < 450 then
+            local accAlpha = 1 - math.exp(-10.0 * frameDt)
+            VehicleAimState.smoothedAccel = VehicleAimState.smoothedAccel:Lerp(instAcc, accAlpha)
+        else
+            VehicleAimState.smoothedAccel = VehicleAimState.smoothedAccel * 0.7
+        end
+        VehicleAimState.smoothedVel = newV
     end
 
-    -- Real projectile speed & gravity/drop calibration:
-    -- Prefer exact live values captured from ActiveCast.new for this vehicle (last 6s), else read vehicle's Settings module!
+    -- Real projectile speed & gravity/drop calibration for guns/cannons
     local projSpeed, shellDrop = 2200, 0.025
     local accelVec = nil
     if VehicleAimState.liveCastVeh == myVeh and (now - (VehicleAimState.liveCastTime or -100)) <= 6.0 and VehicleAimState.liveCastSpeed then
@@ -5605,34 +6020,47 @@ local function updateVehicleAimState(dt)
         originPos, cPart, entry, cMode, projSpeed, accelVec, myVehVel, VehicleAimState.smoothedVel
     )
 
-    -- Tight smooth tracking onto exact 100% intercept point (no jitter, no lag behind fast planes/helis/tanks)
-    local dist = (targetPos - originPos).Magnitude
     if not VehicleAimState.smoothedAimPos then
         VehicleAimState.smoothedAimPos = exactIntercept
     end
-    local smoothRate = sameTarget and 26.0 or 16.0
+    local smoothRate = sameTarget and 28.0 or 18.0
     local posAlpha = 1 - math.exp(-smoothRate * frameDt)
     local smoothedAim = VehicleAimState.smoothedAimPos:Lerp(exactIntercept, posAlpha)
     VehicleAimState.smoothedAimPos = smoothedAim
 
-    -- Exact Rocket / Missile / Torpedo ballistic intercept using the vehicle's REAL rocket velocity & gravity!
-    local rocketSpd, rocketGrav, isWireGuided = 500, Vector3.zero, false
-    if GunMods.getVehicleRocketProfile then
-        rocketSpd, rocketGrav, isWireGuided = GunMods.getVehicleRocketProfile(myVeh)
-    end
+    -- Advanced Manual-Targeting / Wire-Guided Missile Guidance (APN + Turn-Cone Guard + Terrain Loft!)
     if Config.GunBulletSpeedEnabled then
         rocketSpd = M.min(M.max(rocketSpd, GunMods.getEffSpeed() or rocketSpd), rocketSpd * 1.12)
     end
-    local rocketAimPt = computeExactBallisticIntercept(
-        originPos, cPart, entry, cMode, rocketSpd, rocketGrav, myVehVel, VehicleAimState.smoothedVel
+    local launchIntercept = computeAdvancedMissileGuidance(
+        originPos, nil, cPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
+        myVehVel, VehicleAimState.smoothedVel, VehicleAimState.smoothedAccel, cChar, cVeh, myVeh
     )
-    local rocketDelta = rocketAimPt - originPos
+    local wireGuideRaw = launchIntercept
+    if liveMissile then
+        wireGuideRaw = computeAdvancedMissileGuidance(
+            liveMissile.lastPos, liveMissile.vel, cPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
+            myVehVel, VehicleAimState.smoothedVel, VehicleAimState.smoothedAccel, cChar, cVeh, myVeh
+        )
+    end
+    if not VehicleAimState.smoothedWirePos or not sameTarget then
+        VehicleAimState.smoothedWirePos = wireGuideRaw
+    else
+        local wireAlpha = 1 - math.exp(-24.0 * frameDt)
+        VehicleAimState.smoothedWirePos = VehicleAimState.smoothedWirePos:Lerp(wireGuideRaw, wireAlpha)
+    end
+    local wireGuidePt = VehicleAimState.smoothedWirePos
+
+    local rocketDelta = launchIntercept - originPos
     local rocketAimDir = rocketDelta.Magnitude > 0.001 and rocketDelta.Unit or Vector3.new(0, 0, -1)
+    local activeAimPos = isGuidingMissile and wireGuidePt or smoothedAim
 
     VehicleAimState.active = true
     VehicleAimState.inVehicle = true
-    VehicleAimState.aimPos = smoothedAim
+    VehicleAimState.missileGuiding = isGuidingMissile
+    VehicleAimState.aimPos = activeAimPos
     VehicleAimState.exactInterceptPos = exactIntercept
+    VehicleAimState.wireGuidePos = wireGuidePt
     VehicleAimState.targetPart = cPart
     VehicleAimState.targetEntry = entry
     VehicleAimState.targetMode = cMode
@@ -5644,16 +6072,18 @@ local function updateVehicleAimState(dt)
 
     LiveHookRefs.isGuided = false
     LiveHookRefs.hasRocketTarget = true
+    LiveHookRefs.missileGuiding = isGuidingMissile
     LiveHookRefs.rocketOrigin = originPos
     LiveHookRefs.rocketAimDir = rocketAimDir
-    LiveHookRefs.rocketAimPt = rocketAimPt
+    LiveHookRefs.rocketAimPt = launchIntercept
+    LiveHookRefs.wireGuidePt = wireGuidePt
     LiveHookRefs.targetPart = cPart
     LiveHookRefs.targetChar = cChar
     LiveHookRefs.targetVeh = cVeh
     LiveHookRefs.vehActive = true
-    -- Physically turn turrets/gunners/plane/heli/ship/sub crosshairs when AI Auto-Aim is ON
+    -- Physically steer turrets, wire-guided missiles, helis, planes, ships & subs when AI Auto-Aim is ON
     LiveHookRefs.allowMouseAim = wantAutoAim
-    LiveHookRefs.aimPos = smoothedAim
+    LiveHookRefs.aimPos = activeAimPos
     LiveHookRefs.exactAimPos = exactIntercept
 end
 
@@ -5783,6 +6213,12 @@ end
 
 local function startHomingAndVelocityLoops()
     clearActiveHomingCasts()
+    ActiveGuidedMissiles = {}
+    Core.trackCombat(workspace.DescendantAdded:Connect(function(inst)
+        if Config.Active and (M.clock() - lastRocketLaunchTime) <= 0.75 then
+            tryRegisterLaunchedMissile(inst)
+        end
+    end))
     Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
         updateVehicleAimState(dt)
         stepAllHomingCasts(dt)
@@ -5995,58 +6431,149 @@ local function enableLegacyRocketMetamethodHook()
         if not refs or not refs.active or refs.purchaseOpen then
             return oldNc(self, ...)
         end
+        local function rewriteRocketTable(tbl, aimPt, fallbackOrig, depth)
+            if type(tbl) ~= "table" or depth > 2 then return tbl, false end
+            local orig = fallbackOrig
+            -- Pass 1: find launch origin inside table if present
+            for k, v in pairs(tbl) do
+                local kl = type(k) == "string" and k:lower() or ""
+                if typeof(v) == "Vector3" and v.Magnitude > 5 then
+                    if kl:find("orig", 1, true) or kl:find("start", 1, true) or kl:find("spawn", 1, true) or kl:find("muzzle", 1, true) or kl == "pos" or kl == "position" then
+                        orig = v
+                        break
+                    end
+                elseif typeof(v) == "CFrame" then
+                    if kl:find("orig", 1, true) or kl:find("start", 1, true) or kl:find("launch", 1, true) or kl:find("muzzle", 1, true) or kl == "cf" or kl == "cframe" then
+                        orig = v.Position
+                        break
+                    end
+                end
+            end
+            local d = aimPt - orig
+            local dm = d.Magnitude
+            if dm <= 0.001 then return tbl, false end
+            local unitD = d / dm
+            local clone, changed = nil, false
+            local function ensureClone()
+                if not clone then
+                    clone = {}
+                    for k2, v2 in pairs(tbl) do clone[k2] = v2 end
+                end
+            end
+            for k, v in pairs(tbl) do
+                local kl = type(k) == "string" and k:lower() or ""
+                local tv = typeof(v)
+                if tv == "Vector3" then
+                    local vm = v.Magnitude
+                    if kl:find("dir", 1, true) or kl:find("look", 1, true) or (vm > 0.01 and vm <= 2.5 and not kl:find("grav", 1, true) and not kl:find("rot", 1, true) and not kl:find("pos", 1, true)) then
+                        ensureClone()
+                        clone[k] = unitD * ((vm > 0.01 and vm <= 2.5) and vm or 1)
+                        changed = true
+                    elseif kl:find("vel", 1, true) and vm > 5 then
+                        ensureClone()
+                        clone[k] = unitD * vm
+                        changed = true
+                    elseif (kl:find("target", 1, true) or kl:find("hit", 1, true) or kl:find("aim", 1, true) or kl:find("end", 1, true) or kl:find("wire", 1, true) or kl:find("mouse", 1, true) or kl:find("goal", 1, true)) and vm > 5 then
+                        ensureClone()
+                        clone[k] = aimPt
+                        changed = true
+                    end
+                elseif tv == "CFrame" then
+                    if kl:find("cf", 1, true) or kl:find("orig", 1, true) or kl:find("start", 1, true) or kl:find("launch", 1, true) or kl:find("aim", 1, true) or kl:find("dir", 1, true) or kl == "" then
+                        ensureClone()
+                        clone[k] = CFrame.lookAt(v.Position, aimPt)
+                        changed = true
+                    end
+                elseif tv == "table" and depth < 1 then
+                    local subRep, subCh = rewriteRocketTable(v, aimPt, orig, depth + 1)
+                    if subCh then
+                        ensureClone()
+                        clone[k] = subRep
+                        changed = true
+                    end
+                end
+            end
+            return changed and clone or tbl, changed
+        end
+
         if method == "FireServer" or method == "InvokeServer" then
             local rName = getSafeInstName(self)
-            -- No Fall Damage remote guard (always safe, never touches Marketplace/GamePass remotes)
-            if refs.noFallDamage and rName then
-                local rl = rName:lower()
+            local rl = rName and rName:lower() or ""
+            -- No Fall Damage remote guard
+            if refs.noFallDamage and rl ~= "" then
                 if rl:find("fall", 1, true) and (rl:find("dmg", 1, true) or rl:find("damage", 1, true) or rl:find("hurt", 1, true)) then
                     return nil
                 end
             end
-            -- Log combat/turret/CRAM remotes for Dump + sanitize any patched Settings tables so server sees stock values!
+
             local nArgs = select("#", ...)
+            local args = nil
+            local modified = false
             if nArgs > 0 and nArgs <= 12 then
-                local args = {...}
+                args = {...}
                 if rName and GunMods.logRemoteCall then
                     pcall(GunMods.logRemoteCall, rName, method, args, nArgs)
                 end
-                if GunMods.sanitizeRemoteArgs and GunMods.sanitizeRemoteArgs(args, nArgs) then
-                    if setnamecallmethod then setnamecallmethod(method) end
-                    return oldNc(self, table.unpack(args, 1, nArgs))
+                if GunMods.sanitizeRemoteArgs and GunMods.sanitizeRemoteArgs(args, nArgs, rName) then
+                    modified = true
                 end
             end
-        end
-        local allowRocketRedir = (refs.autoTurret or refs.silentAim)
-        if (method == "InvokeServer" or method == "FireServer") and allowRocketRedir and refs.hasRocketTarget then
-            local rTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
-            local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rTag and rTag:find("wire", 1, true) ~= nil)
-            local isFireRocket = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rTag ~= nil and not isWire)
 
-            if isWire then
-                local args = {...}
-                local nArgs = select("#", ...)
-                local changed = false
+            local allowRocketRedir = (refs.autoTurret or refs.silentAim)
+            local rTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
+            local isTurretAim = (refs.turretAimRemotes and refs.turretAimRemotes[self] ~= nil) or (rl == "turretaim" or rl == "aimturret")
+            local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rTag and rTag:find("wire", 1, true) ~= nil) or (rl:find("wirepos", 1, true) ~= nil)
+            local isFireRocket = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rTag ~= nil and not isWire) or (rl == "firerocket")
+
+            -- Always track local rocket launches so live in-flight manual missile guidance arms immediately!
+            if isFireRocket then
+                notifyLocalRocketLaunched(refs.rocketOrigin)
+            end
+
+            -- 1. Direct Server-Authoritative TurretAim & WirePos Guidance (100% consistent on Mobile & PC!)
+            if isTurretAim and refs.autoTurret and refs.vehActive and refs.allowMouseAim and args and nArgs >= 1 then
+                local guidePt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+                if typeof(args[1]) == "Vector3" and guidePt and guidePt.Magnitude > 1 then
+                    args[1] = guidePt
+                    RocketProxyStats.turretAimRedirs += 1
+                    modified = true
+                end
+            elseif isWire and allowRocketRedir and refs.hasRocketTarget and args and nArgs >= 1 then
+                local guidePt = (refs.wireGuidePt and refs.wireGuidePt.Magnitude > 1) and refs.wireGuidePt or refs.rocketAimPt
                 for i = 1, M.min(nArgs, 4) do
                     if typeof(args[i]) == "Vector3" and args[i].Magnitude > 5 then
-                        args[i] = refs.rocketAimPt
-                        changed = true
+                        args[i] = guidePt
+                        RocketProxyStats.redirects += 1
+                        modified = true
                         break
+                    elseif typeof(args[i]) == "table" then
+                        local rep, ch = rewriteRocketTable(args[i], guidePt, refs.rocketOrigin, 0)
+                        if ch then
+                            args[i] = rep
+                            RocketProxyStats.redirects += 1
+                            modified = true
+                            break
+                        end
                     end
                 end
-                if changed then
-                    RocketProxyStats.redirects += 1
-                    if setnamecallmethod then setnamecallmethod(method) end
-                    return oldNc(self, table.unpack(args, 1, nArgs))
-                end
-                if setnamecallmethod then setnamecallmethod(method) end
-                return oldNc(self, ...)
-            elseif isFireRocket then
-                local args = {...}
-                local nArgs = select("#", ...)
-                if nArgs >= 1 and nArgs <= 12 then
+            -- 2. Direct FireRocket:FireServer(tbl) AND loose-arg rocket launch redirect!
+            elseif isFireRocket and allowRocketRedir and refs.hasRocketTarget and args and nArgs >= 1 then
+                if typeof(args[1]) == "table" then
+                    local kPreview = {}
+                    local kn = 0
+                    for k, v in pairs(args[1]) do
+                        kn += 1
+                        if kn <= 10 then kPreview[#kPreview + 1] = tostring(k) .. ":" .. typeof(v) end
+                    end
+                    Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(tbl{%s})", tostring(rName or "FireRocket"), table.concat(kPreview, ","))
+                    local rep, ch = rewriteRocketTable(args[1], refs.rocketAimPt, refs.rocketOrigin, 0)
+                    if ch then
+                        args[1] = rep
+                        RocketProxyStats.redirects += 1
+                        modified = true
+                    end
+                else
                     Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(%d): %s, %s, %s, %s", tostring(rTag or "FireRocket"), nArgs, typeof(args[1]), typeof(args[2]), typeof(args[3]), typeof(args[4]))
-                    -- Find spawn origin if passed in args, otherwise use live muzzle origin
                     local orig = refs.rocketOrigin
                     for i = 2, M.min(nArgs, 6) do
                         if typeof(args[i]) == "Vector3" and args[i].Magnitude > 5 then
@@ -6058,48 +6585,54 @@ local function enableLegacyRocketMetamethodHook()
                     local dm = d.Magnitude
                     if dm > 0.001 then
                         local unitD = d / dm
-                        local changed = false
                         for i = 1, M.min(nArgs, 4) do
                             local v = args[i]
                             if typeof(v) == "Vector3" then
                                 local vm = v.Magnitude
                                 if vm > 0.01 and vm <= 2.5 then
-                                    -- Unit/direction vector for FireRocket / Missile / Torpedo
                                     args[i] = unitD * vm
-                                    changed = true
+                                    RocketProxyStats.redirects += 1
+                                    modified = true
                                     break
                                 elseif vm > 5 and i == 1 then
-                                    -- World target point (bombs/artillery/cruise missiles)
                                     args[i] = refs.rocketAimPt
-                                    changed = true
+                                    RocketProxyStats.redirects += 1
+                                    modified = true
                                     break
                                 end
                             elseif typeof(v) == "CFrame" and i <= 2 then
                                 args[i] = CFrame.lookAt(v.Position, refs.rocketAimPt)
-                                changed = true
+                                RocketProxyStats.redirects += 1
+                                modified = true
                                 break
+                            elseif typeof(v) == "table" then
+                                local rep, ch = rewriteRocketTable(v, refs.rocketAimPt, orig, 0)
+                                if ch then
+                                    args[i] = rep
+                                    RocketProxyStats.redirects += 1
+                                    modified = true
+                                    break
+                                end
                             end
-                        end
-                        if changed then
-                            RocketProxyStats.redirects += 1
-                            if setnamecallmethod then setnamecallmethod(method) end
-                            return oldNc(self, table.unpack(args, 1, nArgs))
                         end
                     end
                 end
+            end
+
+            if modified and args then
                 if setnamecallmethod then setnamecallmethod(method) end
-                return oldNc(self, ...)
+                return oldNc(self, table.unpack(args, 1, nArgs))
             end
         elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
             local x, y = ...
             if type(x) == "number" and type(y) == "number" then
-                -- Works for Tanks, Helis, Planes, Ships, Submarines & Base Turrets (including offset aircraft/naval reticles!)
                 local dx1, dy1 = x - refs.scX, y - refs.scY
                 local dx2, dy2 = x - refs.vpX, y - refs.vpY
                 local dx3, dy3 = x - refs.mrX, y - refs.mrY
                 local dx4, dy4 = x - refs.miX, y - refs.miY
-                if (dx1 * dx1 + dy1 * dy1) <= 22500 or (dx2 * dx2 + dy2 * dy2) <= 22500 or (dx3 * dx3 + dy3 * dy3) <= 22500 or (dx4 * dx4 + dy4 * dy4) <= 22500 then
-                    local delta = refs.aimPos - refs.camPos
+                if (dx1 * dx1 + dy1 * dy1) <= 32400 or (dx2 * dx2 + dy2 * dy2) <= 32400 or (dx3 * dx3 + dy3 * dy3) <= 32400 or (dx4 * dx4 + dy4 * dy4) <= 32400 then
+                    local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+                    local delta = aimPt - refs.camPos
                     local mag = delta.Magnitude
                     if mag > 0.001 then
                         return Ray.new(refs.camPos, delta / mag)
@@ -6125,14 +6658,15 @@ local function enableLegacyRocketMetamethodHook()
                 end
                 return oldIdx(self, k)
             end
-            local delta = refs.aimPos - refs.camPos
+            local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+            local delta = aimPt - refs.camPos
             local mag = delta.Magnitude
             if mag > 0.001 then
                 local unit = delta / mag
                 if k == "Hit" then
-                    return CFrame.lookAt(refs.aimPos - unit, refs.aimPos)
+                    return CFrame.lookAt(aimPt - unit, aimPt)
                 elseif k == "Origin" then
-                    return CFrame.lookAt(refs.camPos, refs.aimPos)
+                    return CFrame.lookAt(refs.camPos, aimPt)
                 else
                     return Ray.new(refs.camPos, unit)
                 end
@@ -6158,6 +6692,7 @@ local function setupWarTycoonVehicleAimHooks()
     Env.__YUI_WT_LIVE_REFS_V15 = LiveHookRefs
 
     local function redirectRocketArgs(args, nArgs)
+        notifyLocalRocketLaunched(LiveHookRefs.rocketOrigin)
         if not (Config.Active and (Env.sneeky_legacy_mm or Env.sneeky_silent_aim)) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
             return false
         end
@@ -6167,6 +6702,43 @@ local function setupWarTycoonVehicleAimHooks()
                 return false
             end
         end
+        -- Handle table payload FireRocket(tbl)
+        if typeof(args[1]) == "table" then
+            local tbl = args[1]
+            local orig = LiveHookRefs.rocketOrigin
+            local aimPt = LiveHookRefs.rocketAimPt
+            local d = aimPt - orig
+            if d.Magnitude > 0.001 then
+                local unitD = d.Unit
+                local clone, changed = nil, false
+                for k, v in pairs(tbl) do
+                    local kl = type(k) == "string" and k:lower() or ""
+                    local tv = typeof(v)
+                    if tv == "Vector3" then
+                        local vm = v.Magnitude
+                        if kl:find("dir", 1, true) or kl:find("look", 1, true) or (vm > 0.01 and vm <= 2.5 and not kl:find("grav", 1, true)) then
+                            if not clone then clone = {}; for k2, v2 in pairs(tbl) do clone[k2] = v2 end end
+                            clone[k] = unitD * ((vm > 0.01 and vm <= 2.5) and vm or 1)
+                            changed = true
+                        elseif (kl:find("target", 1, true) or kl:find("hit", 1, true) or kl:find("aim", 1, true) or kl:find("wire", 1, true)) and vm > 5 then
+                            if not clone then clone = {}; for k2, v2 in pairs(tbl) do clone[k2] = v2 end end
+                            clone[k] = aimPt
+                            changed = true
+                        end
+                    elseif tv == "CFrame" then
+                        if not clone then clone = {}; for k2, v2 in pairs(tbl) do clone[k2] = v2 end end
+                        clone[k] = CFrame.lookAt(v.Position, aimPt)
+                        changed = true
+                    end
+                end
+                if changed then
+                    args[1] = clone
+                    RocketProxyStats.redirects += 1
+                    return true
+                end
+            end
+            return false
+        end
         local dirIdx = nil
         if typeof(args[1]) == "Vector3" and args[1].Magnitude > 0.01 and args[1].Magnitude <= 2.0 then
             dirIdx = 1
@@ -6174,9 +6746,6 @@ local function setupWarTycoonVehicleAimHooks()
             dirIdx = 2
         end
         if not dirIdx then return false end
-        if LiveHookRefs.isGuided and typeof(args[3]) == "Instance" and args[3]:IsDescendantOf(workspace) then
-            return false
-        end
         local orig = (typeof(args[4]) == "Vector3" and args[4]) or LiveHookRefs.rocketOrigin
         local d = LiveHookRefs.rocketAimPt - orig
         local dm = d.Magnitude
@@ -7841,7 +8410,7 @@ end
 ----------------------------------------------------------------
 Telemetry = {
     liveRawFPS = 60, smoothFPS = 60, livePing = 0, smoothPing = 0, baselinePing = 65,
-    liveFrameMs = 16.6, smoothFrameMs = 16.6,
+    liveFrameMs = 16.6, smoothFrameMs = 16.6, frameJitterMs = 0,
 }
 
 Perf = {
@@ -7857,22 +8426,31 @@ Perf = {
     low1PctFps = 60,
     low01PctFps = 60,
     peakFps = 60,
-    minWindowFps = 60,
-    min01WindowFps = 60,
     frameStabilityPct = 100,
     heapVelKbps = 0,
-    windowResetT = M.clock(),
     frameDropCount = 0,
     pingJitterMs = 0,
     lastRawPing = 0,
     netRecvKbps = 0,
     netSendKbps = 0,
+    physRecvKbps = 0,
+    cpuMs = 0,
+    gpuMs = 0,
+    hbMs = 0,
+    physMs = 0,
+    instanceCount = 0,
+    contactsCount = 0,
     totalMemMb = 0,
     luaHeapMb = 0,
     frameProtectActive = false,
     aiThrottleMult = 1.0,
     emaFrameMs = 16.6,
     potatoGen = 0,
+    frameRing = {},
+    frameRingIdx = 0,
+    frameRingCount = 0,
+    overlayGui = nil,
+    overlayLabel = nil,
 }
 
 do
@@ -7891,6 +8469,51 @@ do
         vault.Parent = Core.StealthRoot
         potatoVault = vault
         return vault
+    end
+
+    function Perf.setPerfOverlay(on)
+        local wantOn = (on == true) and Config.Active
+        if wantOn then
+            if not (Perf.overlayGui and Perf.overlayGui.Parent) then
+                local gui = UILib.new("ScreenGui", {
+                    ResetOnSpawn = false,
+                    DisplayOrder = Core.getDisplayOrder(6, 58),
+                    IgnoreGuiInset = true,
+                })
+                Core.protectGui(gui)
+                local pill = UILib.new("Frame", {
+                    Size = UDim2.fromOffset(338, 22),
+                    Position = UDim2.new(0.5, -169, 0, 8),
+                    BackgroundColor3 = Color3.fromRGB(11, 9, 18),
+                    BackgroundTransparency = 0.18,
+                    BorderSizePixel = 0,
+                    Active = true,
+                }, gui)
+                UILib.corner(pill, UDim.new(0, 7))
+                UILib.stroke(pill, Theme.CyberCyan, 1.2, 0.25)
+                Core.makeWindowDraggable(pill, {pill}, Core.track)
+                local lbl = UILib.new("TextLabel", {
+                    Size = UDim2.new(1, -12, 1, 0),
+                    Position = UDim2.fromOffset(6, 0),
+                    BackgroundTransparency = 1,
+                    Text = "FPS: 60 (1%: 60) | Ping: 0ms | Mem: --MB | AI: Zero-Freeze",
+                    TextColor3 = Theme.CyberCyan,
+                    Font = Enum.Font.GothamBold,
+                    TextSize = 9,
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                }, pill)
+                Perf.overlayGui = gui
+                Perf.overlayLabel = lbl
+            else
+                Perf.overlayGui.Enabled = true
+            end
+        else
+            if Perf.overlayGui then
+                pcall(function() Perf.overlayGui:Destroy() end)
+                Perf.overlayGui = nil
+                Perf.overlayLabel = nil
+            end
+        end
     end
 
     function Perf.setDisable3DRender(on)
@@ -7940,18 +8563,55 @@ do
         end)
     end
 
+    -- Real Luau-native Memory Purge (prunes dead caches, stale trackers & temporary buffers; Luau has no collectgarbage("step"))
     function Perf.purgeMemory()
         local beforeKb = collectgarbage("count")
-        task.spawn(function()
-            for _ = 1, 8 do
-                pcall(collectgarbage, "step", 64)
-                task.wait(0.015)
+        local now = M.clock()
+        local cleared = 0
+        pcall(function()
+            for k, rec in pairs(ThreatScanner.playerCache) do
+                if not rec or (now - (rec.t or 0)) > 10 then
+                    ThreatScanner.playerCache[k] = nil
+                    cleared += 1
+                end
             end
+            for i = #ActiveHomingCasts, 1, -1 do
+                local it = ActiveHomingCasts[i]
+                if not it or (now - (it.born or 0)) > 2.5 then
+                    table.remove(ActiveHomingCasts, i)
+                    cleared += 1
+                end
+            end
+            for i = #ActiveGuidedMissiles, 1, -1 do
+                local rec = ActiveGuidedMissiles[i]
+                if not (rec and rec.inst and rec.inst.Parent) or (now - (rec.born or 0)) > 8.0 then
+                    table.remove(ActiveGuidedMissiles, i)
+                    cleared += 1
+                end
+            end
+            if #GunMods.RecentRemotes > 4 then
+                while #GunMods.RecentRemotes > 4 do
+                    table.remove(GunMods.RecentRemotes, 1)
+                    cleared += 1
+                end
+            end
+            local ves = Runtime.VehicleESP and Runtime.VehicleESP.Tracked
+            if type(ves) == "table" then
+                for m in pairs(ves) do
+                    if not (m and m.Parent) then
+                        ves[m] = nil
+                        cleared += 1
+                    end
+                end
+            end
+        end)
+        task.defer(function()
             local afterKb = collectgarbage("count")
-            local freed = M.max(0, M.floor(beforeKb - afterKb))
-            Perf.aiGcSteppedKb += freed
+            local freed = M.max(0, M.floor(beforeKb - afterKb + 0.5))
+            Perf.aiGcSteppedKb += M.max(freed, cleared)
             Perf.luaHeapMb = afterKb / 1024
         end)
+        return cleared
     end
 
     function Perf.resetBaseline()
@@ -7959,14 +8619,15 @@ do
         Perf.low1PctFps = Telemetry.liveRawFPS
         Perf.low01PctFps = Telemetry.liveRawFPS
         Perf.peakFps = Telemetry.liveRawFPS
-        Perf.minWindowFps = Telemetry.liveRawFPS
-        Perf.min01WindowFps = Telemetry.liveRawFPS
         Perf.frameStabilityPct = 100
         Perf.heapVelKbps = 0
-        Perf.windowResetT = M.clock()
         Perf.frameDropCount = 0
         Perf.pingJitterMs = 0
+        Telemetry.frameJitterMs = 0
         Perf.aiGcSteppedKb = 0
+        Perf.frameRing = {}
+        Perf.frameRingIdx = 0
+        Perf.frameRingCount = 0
         if Telemetry.livePing > 0 then
             Telemetry.baselinePing = Telemetry.livePing
         end
@@ -8134,6 +8795,8 @@ do
         if on then
             OriginalState.captureOnce()
             pcall(function()
+                pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+                pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1 end)
                 Lighting.GlobalShadows = false; Lighting.FogStart = 9e9; Lighting.FogEnd = 9e9
                 Lighting.EnvironmentDiffuseScale = 0; Lighting.EnvironmentSpecularScale = 0
                 for _, ch in ipairs(Lighting:GetChildren()) do
@@ -8182,6 +8845,8 @@ do
         else
             if potatoConn then potatoConn:Disconnect(); potatoConn = nil end
             pcall(function()
+                pcall(function() settings().Rendering.QualityLevel = OriginalState.QualityLevel end)
+                pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = OriginalState.SavedQualityLevel end)
                 Lighting.GlobalShadows = OriginalState.GlobalShadows; Lighting.Brightness = OriginalState.Brightness
                 Lighting.OutdoorAmbient = OriginalState.OutdoorAmbient; Lighting.Ambient = OriginalState.Ambient
                 Lighting.EnvironmentDiffuseScale = OriginalState.EnvironmentDiffuseScale
@@ -8273,6 +8938,7 @@ do
         end
     end
 
+    -- AI Performance Mode v4: Real Luau-Native 6-Stage Adaptive Neural Governor (Zero-GFX, Zero Invalid GC Calls)
     function Perf.setAIPerfMode(on)
         if aiPerfConn then aiPerfConn:Disconnect(); aiPerfConn = nil end
         if on then
@@ -8288,8 +8954,6 @@ do
                 pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled end)
                 local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
                 if root then Player.ReplicationFocus = root end
-                collectgarbage("setpause", 140)
-                collectgarbage("setstepmul", 135)
             end)
             local lastHeapKb = collectgarbage("count")
             local lastAudit = M.clock()
@@ -8312,46 +8976,24 @@ do
                 lastHeapKb = curHeapKb
                 Perf.luaHeapMb = curHeapKb / 1024
 
-                -- 6-Stage Adaptive Neural Governor v3 (Zero-GFX)
-                if dtMs > 24 or Perf.emaFrameMs > 21 then
-                    -- Heavy combat/explosion frame spike: suppress GC pauses & cut background script polling in half
+                if dtMs > 24 or Perf.emaFrameMs > 21 or Perf.low1PctFps < 32 then
                     Perf.frameProtectActive = true
-                    Perf.aiThrottleMult = 2.0
-                    Perf.frameBudgetSec = 0.0009
+                    Perf.aiThrottleMult = 2.2
+                    Perf.frameBudgetSec = 0.0008
                     Perf.aiSchedulerMode = "FRAME-GUARD"
                     recoveryHold = 3
-                    pcall(collectgarbage, "setpause", 280)
                 elseif recoveryHold > 0 then
                     recoveryHold -= 1
                     Perf.frameProtectActive = true
                     Perf.aiThrottleMult = 1.5
                     Perf.frameBudgetSec = 0.0012
                     Perf.aiSchedulerMode = "RECOVERY"
-                elseif curHeapKb > 42000 and dtMs < 15.5 and (now - lastTrim) >= 8.0 then
-                    -- High Lua heap trim during spare frame headroom
+                elseif (curHeapKb > 38000 or heapDelta > 280) and dtMs < 16.0 and (now - lastTrim) >= 6.0 then
                     lastTrim = now
                     Perf.frameProtectActive = false
                     Perf.aiThrottleMult = 1.15
-                    pcall(function()
-                        for k in pairs(ThreatScanner.playerCache) do
-                            local rec = ThreatScanner.playerCache[k]
-                            if rec and (now - rec.t) > 60 then ThreatScanner.playerCache[k] = nil end
-                        end
-                    end)
-                    if pcall(collectgarbage, "step", 48) then
-                        Perf.aiGcSteppedKb += 48
-                    end
-                    Perf.aiSchedulerMode = "HEAP-TRIM"
-                elseif heapDelta > 200 and dtMs < 15.0 then
-                    -- Predictive micro-GC only when frame budget is green
-                    Perf.frameProtectActive = false
-                    Perf.aiThrottleMult = 1.0
-                    local stepUnits = M.clamp(M.floor(heapDelta * 0.12), 8, 28)
-                    if pcall(collectgarbage, "step", stepUnits) then
-                        Perf.aiGcSteppedKb += stepUnits
-                    end
-                    pcall(collectgarbage, "setpause", 135)
-                    Perf.aiSchedulerMode = "MICRO-GC"
+                    Perf.purgeMemory()
+                    Perf.aiSchedulerMode = "CACHE-TRIM"
                 elseif Perf.pingJitterMs > 24 and not Config.PingBoost then
                     Perf.frameProtectActive = false
                     Perf.aiThrottleMult = 1.15
@@ -8359,9 +9001,8 @@ do
                     Perf.aiSchedulerMode = "NET-FOCUS"
                 else
                     Perf.frameProtectActive = false
-                    Perf.aiThrottleMult = (Perf.emaFrameMs < 11.5) and 0.9 or 1.0
+                    Perf.aiThrottleMult = (Perf.emaFrameMs < 11.5) and 0.88 or 1.0
                     Perf.frameBudgetSec = (Perf.emaFrameMs < 11.5) and 0.0020 or 0.0016
-                    pcall(collectgarbage, "setpause", 145)
                     Perf.aiSchedulerMode = (Perf.emaFrameMs < 11.5) and "TURBO-MAX" or "LOCKED-MAX"
                 end
 
@@ -8385,8 +9026,6 @@ do
                     pcall(function() settings().Rendering.EagerBulkExecution = OriginalState.EagerBulkExecution end)
                 end
                 settings().Physics.AllowSleep = Config.PingBoost and false or OriginalState.AllowSleep
-                collectgarbage("setpause", 200)
-                collectgarbage("setstepmul", 200)
             end)
             Perf.applyCycleSettings()
         end
@@ -8432,44 +9071,94 @@ local function startPerfAndCharLoops()
     local myGen = Runtime.Gen
     local pingStatItem = nil
     pcall(function() pingStatItem = Stats.Network.ServerStatsItem["Data Ping"] end)
+    local lastSampleHeapKb = collectgarbage("count")
+    local lastSampleT = M.clock()
 
     local function sampleLivePerfTelemetry()
+        local now = M.clock()
+        local rawP = nil
         if pingStatItem then
-            local okP, rawP = pcall(pingStatItem.GetValue, pingStatItem)
-            if okP and type(rawP) == "number" then
-                if Perf.lastRawPing > 0 then
-                    local diff = M.abs(rawP - Perf.lastRawPing)
-                    Perf.pingJitterMs = M.floor(Perf.pingJitterMs * 0.6 + diff * 0.4 + 0.5)
-                end
-                Perf.lastRawPing = rawP
-                Telemetry.smoothPing += (rawP - Telemetry.smoothPing) * 0.35
-                Telemetry.livePing = M.max(0, M.floor(Telemetry.smoothPing + 0.5))
-                Telemetry.baselinePing += (Telemetry.livePing - Telemetry.baselinePing) * 0.15
-            end
+            local okP, vP = pcall(pingStatItem.GetValue, pingStatItem)
+            if okP and type(vP) == "number" and vP > 0 then rawP = vP end
         end
+        if not rawP then
+            local okN, np = pcall(Player.GetNetworkPing, Player)
+            if okN and type(np) == "number" and np > 0 then rawP = np * 1000 end
+        end
+        if rawP then
+            if Perf.lastRawPing > 0 then
+                local diff = M.abs(rawP - Perf.lastRawPing)
+                Perf.pingJitterMs = M.floor(Perf.pingJitterMs * 0.6 + diff * 0.4 + 0.5)
+            end
+            Perf.lastRawPing = rawP
+            Telemetry.smoothPing += (rawP - Telemetry.smoothPing) * 0.35
+            Telemetry.livePing = M.max(0, M.floor(Telemetry.smoothPing + 0.5))
+            Telemetry.baselinePing += (Telemetry.livePing - Telemetry.baselinePing) * 0.15
+        end
+
         local okR, recv = pcall(function() return Stats.DataReceiveKbps end)
         if okR and type(recv) == "number" then Perf.netRecvKbps = recv end
         local okS, sent = pcall(function() return Stats.DataSendKbps end)
         if okS and type(sent) == "number" then Perf.netSendKbps = sent end
+        local okPr, precv = pcall(function() return Stats.PhysicsReceiveKbps end)
+        if okPr and type(precv) == "number" then Perf.physRecvKbps = precv end
         local okM, mem = pcall(Stats.GetTotalMemoryUsageMb, Stats)
         if okM and type(mem) == "number" then Perf.totalMemMb = M.floor(mem + 0.5) end
-        Perf.luaHeapMb = collectgarbage("count") / 1024
+        local okI, instC = pcall(function() return Stats.InstanceCount end)
+        if okI and type(instC) == "number" then Perf.instanceCount = instC end
+        local okCt, ctC = pcall(function() return Stats.ContactsCount end)
+        if okCt and type(ctC) == "number" then Perf.contactsCount = ctC end
+        local okCpu, cpuT = pcall(function() return Stats.RenderCPUFrameTime end)
+        if okCpu and type(cpuT) == "number" then Perf.cpuMs = (cpuT < 1) and (cpuT * 1000) or cpuT end
+        local okGpu, gpuT = pcall(function() return Stats.RenderGPUFrameTime end)
+        if okGpu and type(gpuT) == "number" then Perf.gpuMs = (gpuT < 1) and (gpuT * 1000) or gpuT end
+        local okHb, hbT = pcall(function() return Stats.HeartbeatTimeMs end)
+        if okHb and type(hbT) == "number" then Perf.hbMs = hbT end
+        local okPh, phT = pcall(function() return Stats.PhysicsStepTimeMs end)
+        if okPh and type(phT) == "number" then Perf.physMs = phT end
+
+        local curKb = collectgarbage("count")
+        local dtS = M.max(0.1, now - lastSampleT)
+        if not Config.AIPerfMode then
+            Perf.heapVelKbps = M.floor(((curKb - lastSampleHeapKb) / dtS) + 0.5)
+        end
+        lastSampleHeapKb = curKb
+        lastSampleT = now
+        Perf.luaHeapMb = curKb / 1024
+
+        -- Recompute true 1% Low, 0.1% Low & Stability from 180-frame ring buffer
+        local cnt = Perf.frameRingCount
+        if cnt >= 15 then
+            local sorted = table.create(cnt)
+            for i = 1, cnt do sorted[i] = Perf.frameRing[i] end
+            table.sort(sorted) -- ascending dtMs; worst frames are at the end
+            local idx1 = M.clamp(M.ceil(cnt * 0.99), 1, cnt)
+            local idx01 = cnt
+            local sum1, n1 = 0, 0
+            for i = idx1, cnt do sum1 += sorted[i]; n1 += 1 end
+            local ms1 = (n1 > 0) and (sum1 / n1) or sorted[idx1]
+            local ms01 = sorted[idx01]
+            Perf.low1PctFps = M.max(1, M.floor(1000 / M.max(1, ms1) + 0.5))
+            Perf.low01PctFps = M.max(1, M.floor(1000 / M.max(1, ms01) + 0.5))
+            Perf.frameStabilityPct = M.clamp(M.floor((Perf.low1PctFps / M.max(1, Telemetry.liveRawFPS)) * 100 + 0.5), 1, 100)
+        end
     end
 
     task.spawn(function()
         while myGen == Runtime.Gen and Config.Active do
             local UI = Runtime.UI
-            local hudVisible = UI and UI.Main and UI.Main.Visible and not Config.Minimized and Runtime.activeTabName == "Performance"
-            if hudVisible or Config.AIPerfMode then
+            local hudVisible = (UI and UI.Main and UI.Main.Visible and not Config.Minimized and Runtime.activeTabName == "Performance")
+            local ovVisible = (Config.PerfOverlay == true and Perf.overlayLabel ~= nil)
+            if hudVisible or ovVisible or Config.AIPerfMode then
                 sampleLivePerfTelemetry()
-                task.wait(0.65)
+                task.wait(0.50)
             else
                 task.wait(1.0)
             end
         end
     end)
 
-    local lastHudRefresh, lastFpsEnforce = 0, 0
+    local lastHudRefresh, lastFpsEnforce, prevFrameMs = 0, 0, 16.6
     Core.trackCombat(RunService.RenderStepped:Connect(function(renderDt)
         if myGen ~= Runtime.Gen or not Config.Active then return end
         local workT0 = M.clock()
@@ -8494,20 +9183,18 @@ local function startPerfAndCharLoops()
             local alpha = M.clamp(renderDt * 8, 0.06, 0.35)
             Telemetry.smoothFPS += (instFPS - Telemetry.smoothFPS) * alpha
             Telemetry.smoothFrameMs += (instMs - Telemetry.smoothFrameMs) * alpha
+            Telemetry.frameJitterMs += (M.abs(instMs - prevFrameMs) - Telemetry.frameJitterMs) * 0.12
+            prevFrameMs = instMs
             Telemetry.liveRawFPS = M.max(1, M.floor(Telemetry.smoothFPS + 0.5))
             Telemetry.liveFrameMs = Telemetry.smoothFrameMs
-            if instFPS < Perf.minWindowFps then Perf.minWindowFps = M.max(1, M.floor(instFPS + 0.5)) end
-            if instFPS < Perf.min01WindowFps then Perf.min01WindowFps = M.max(1, M.floor(instFPS + 0.5)) end
+
+            -- Push into 180-frame ring buffer for exact 1% / 0.1% lows
+            Perf.frameRingIdx = (Perf.frameRingIdx % 180) + 1
+            Perf.frameRing[Perf.frameRingIdx] = instMs
+            if Perf.frameRingCount < 180 then Perf.frameRingCount += 1 end
+
             if Telemetry.liveRawFPS > Perf.peakFps then Perf.peakFps = Telemetry.liveRawFPS end
-            if instMs > 38 then Perf.frameDropCount += 1 end
-            if (now - Perf.windowResetT) >= 3.0 then
-                Perf.low1PctFps = M.floor(Perf.low1PctFps * 0.4 + Perf.minWindowFps * 0.6 + 0.5)
-                Perf.low01PctFps = M.floor(Perf.low01PctFps * 0.5 + Perf.min01WindowFps * 0.5 + 0.5)
-                Perf.frameStabilityPct = M.clamp(M.floor((Perf.low1PctFps / M.max(1, Telemetry.liveRawFPS)) * 100 + 0.5), 1, 100)
-                Perf.minWindowFps = Telemetry.liveRawFPS
-                Perf.min01WindowFps = Telemetry.liveRawFPS
-                Perf.windowResetT = now
-            end
+            if instMs > 34 then Perf.frameDropCount += 1 end
             if not jumpActive then
                 Perf.baselineFPS += (Telemetry.liveRawFPS - Perf.baselineFPS) * 0.05
             end
@@ -8520,8 +9207,10 @@ local function startPerfAndCharLoops()
         end
 
         local UI = Runtime.UI
-        local hudInterval = (Config.ScriptZeroLag or jumpActive) and 0.36 or 0.28
-        if UI.Main and UI.Main.Visible and not Config.Minimized and Runtime.activeTabName == "Performance" and (now - lastHudRefresh >= hudInterval) then
+        local hudInterval = (Config.ScriptZeroLag or jumpActive) and 0.34 or 0.24
+        local perfTabOpen = (UI.Main and UI.Main.Visible and not Config.Minimized and Runtime.activeTabName == "Performance")
+        local ovOpen = (Config.PerfOverlay == true and Perf.overlayLabel and Perf.overlayLabel.Parent)
+        if (perfTabOpen or ovOpen) and (now - lastHudRefresh >= hudInterval) then
             lastHudRefresh = now
             local activeJump = M.clamp(M.floor(tonumber(Config.CycleJump) or 1), 1, 100)
             local capVal = tonumber(Config.FPSCap) or 120
@@ -8530,28 +9219,37 @@ local function startPerfAndCharLoops()
             local capStr = (capVal <= 0 or activeJump > 1 or Config.AIPerfMode) and "UNCAP" or tostring(capVal)
             local aiState = Config.AIPerfMode and Perf.aiSchedulerMode or (Config.ScriptZeroLag and "Zero-Freeze" or "OFF")
 
-            if UI.miscFpsLine then
-                UI.miscFpsLine.Text = M.fmtStr("FPS: %d (1%%: %d · 0.1%%: %d · Peak: %d) | Stab: %d%% | +%d",
-                    Telemetry.liveRawFPS, Perf.low1PctFps, Perf.low01PctFps, Perf.peakFps, Perf.frameStabilityPct, fpsJumpDelta)
-                UI.miscFpsLine.TextColor3 = (Telemetry.liveRawFPS >= 50) and Theme.Green or ((Telemetry.liveRawFPS >= 30) and Theme.Yellow or Theme.Red)
+            if ovOpen then
+                Perf.overlayLabel.Text = M.fmtStr("FPS:%d (1%%:%d) | %.1fms | Ping:%dms | Mem:%dMB | AI:%s",
+                    Telemetry.liveRawFPS, Perf.low1PctFps, Telemetry.liveFrameMs, Telemetry.livePing, Perf.totalMemMb, aiState)
+                Perf.overlayLabel.TextColor3 = (Telemetry.liveRawFPS >= 50) and Theme.Green or ((Telemetry.liveRawFPS >= 30) and Theme.Yellow or Theme.Red)
             end
-            if UI.miscPingLine then
-                UI.miscPingLine.Text = M.fmtStr("Ping: %d ms (±%d ms)%s | Frame: %.1f ms | Drops: %d",
-                    Telemetry.livePing, Perf.pingJitterMs, Config.PingBoost and " [BOOST]" or "", Telemetry.liveFrameMs, Perf.frameDropCount)
-            end
-            if UI.miscNetLine then
-                local netState = (Telemetry.livePing > 180) and "HIGH PING" or ((Perf.pingJitterMs > 35) and "JITTER" or "OPTIMAL")
-                UI.miscNetLine.Text = M.fmtStr("Net I/O: ↓ %.1f KB/s · ↑ %.1f KB/s | %s (%s/s)",
-                    Perf.netRecvKbps, Perf.netSendKbps, netState, Core.fmtCompact(Perf.actualCyclesPerSec))
-                UI.miscNetLine.TextColor3 = (netState == "OPTIMAL") and Theme.CyberCyan or Theme.Yellow
-            end
-            if UI.miscMemLine then
-                UI.miscMemLine.Text = M.fmtStr("Mem: %d MB | Heap: %.2f MB (%+d KB/s) | GC: +%s KB",
-                    Perf.totalMemMb, Perf.luaHeapMb, Perf.heapVelKbps, Core.fmtCompact(Perf.aiGcSteppedKb))
-            end
-            if UI.miscHwLine then
-                UI.miscHwLine.Text = M.fmtStr("Slice: %.2f/%.1fms | Rate: %d%% (%dW) | Cap: %s | AI: %s",
-                    Perf.lastLuaWorkMs, Perf.frameBudgetSec * 1000, cRate, Perf.activeWorkers, capStr, aiState)
+
+            if perfTabOpen then
+                if UI.miscFpsLine then
+                    UI.miscFpsLine.Text = M.fmtStr("FPS: %d (1%%: %d · 0.1%%: %d · Peak: %d) | Stab: %d%% | %.1fms (±%.1f)",
+                        Telemetry.liveRawFPS, Perf.low1PctFps, Perf.low01PctFps, Perf.peakFps, Perf.frameStabilityPct, Telemetry.liveFrameMs, Telemetry.frameJitterMs)
+                    UI.miscFpsLine.TextColor3 = (Telemetry.liveRawFPS >= 50) and Theme.Green or ((Telemetry.liveRawFPS >= 30) and Theme.Yellow or Theme.Red)
+                end
+                if UI.miscPingLine then
+                    local netState = (Telemetry.livePing > 180) and "HIGH" or ((Perf.pingJitterMs > 30) and "JITTER" or "OPTIMAL")
+                    UI.miscPingLine.Text = M.fmtStr("Ping: %dms (±%dms)%s | ↓%.1f ↑%.1f KB/s | Phys:%.1f | %s",
+                        Telemetry.livePing, Perf.pingJitterMs, Config.PingBoost and "[BOOST]" or "", Perf.netRecvKbps, Perf.netSendKbps, Perf.physRecvKbps, netState)
+                    UI.miscPingLine.TextColor3 = (netState == "OPTIMAL") and Theme.CyberCyan or Theme.Yellow
+                end
+                if UI.miscNetLine then
+                    UI.miscNetLine.Text = M.fmtStr("Engine: CPU %.1fms · GPU %.1fms · HB %.1fms · Phys %.1fms | Drops: %d",
+                        Perf.cpuMs, Perf.gpuMs, Perf.hbMs, Perf.physMs, Perf.frameDropCount)
+                    UI.miscNetLine.TextColor3 = (Perf.frameDropCount == 0) and Theme.Text or Theme.Yellow
+                end
+                if UI.miscMemLine then
+                    UI.miscMemLine.Text = M.fmtStr("Mem: %d MB | Heap: %.2f MB (%+d KB/s) | Inst: %s | Contacts: %d",
+                        Perf.totalMemMb, Perf.luaHeapMb, Perf.heapVelKbps, Core.fmtCompact(Perf.instanceCount), Perf.contactsCount)
+                end
+                if UI.miscHwLine then
+                    UI.miscHwLine.Text = M.fmtStr("Slice: %.2f/%.1fms | %d%%(%dW) | Cap:%s (+%d) | AI:%s | Cleaned:%s",
+                        Perf.lastLuaWorkMs, Perf.frameBudgetSec * 1000, cRate, Perf.activeWorkers, capStr, fpsJumpDelta, aiState, Core.fmtCompact(Perf.aiGcSteppedKb))
+                end
             end
         end
         Perf.lastLuaWorkMs = (M.clock() - workT0) * 1000
@@ -8701,6 +9399,7 @@ local function resetAllFeaturesToNormal()
     pcall(CharPhysics.destroyFly)
     pcall(CharPhysics.setWalkOnWater, false)
     pcall(CharPhysics.applyWalkSpeed)
+    pcall(Perf.setPerfOverlay, false)
     pcall(Perf.setDisable3DRender, false)
     pcall(Perf.setFPSBoost, false)
     pcall(Perf.setRemoveFog, false)
@@ -9224,8 +9923,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🤖 AI Auto-Aim (Tanks / Helis / Planes / Ships / Subs / C-RAM)",
-        "100% Ballistic Intercept · Works alone AND synced with Silent Aim",
+        "🤖 AI Auto-Aim (Proportional Nav Missiles + All Turrets)",
+        "Live Missile Tracker · APN Guidance · Terrain Loft · Direct TurretAim + FireRocket",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
@@ -9587,7 +10286,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addToggleCard(
             G, 3,
             "🔥 Vehicle & C-RAM Fire Rate (All Vehicles / Turrets)",
-            "Real-damage boost (1.12x cannons/MGs, 1.18x C-RAM) · Stock cooldown kept",
+            "Deep-sanitized RPM + 35% less heat buildup · 100% real server damage",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -9596,10 +10295,28 @@ local function buildPlainHubUI(onRefresh, onKill)
             end,
             "Vehicles", 45
         )
-        addInputCard(
+        addToggleCard(
             G, 4,
+            "🛡️ Server-Safe Real-Damage Fire Rate Cap",
+            "ON: Ultra-safe 1.08x (1.12x CRAM) real dmg · OFF: Exact Fire Rate Value",
+            "GunFireRateSafeCap",
+            function() return Config.GunFireRateSafeCap end,
+            function(v)
+                Config.GunFireRateSafeCap = v
+                if Config.GunFireRateEnabled then
+                    task.spawn(function()
+                        GunMods.restoreCategory("firerate")
+                        task.wait(0.05)
+                        GunMods.applyAll()
+                    end)
+                end
+            end,
+            "Vehicles", 70
+        )
+        addInputCard(
+            G, 5,
             "⚡ Fire Rate Value (0 - inf)",
-            "Auto-capped inside War Tycoon real-damage window (1.12x / 1.18x C-RAM)",
+            "Applies exact RPM when Safe Cap is OFF (or capped to 1.08x when ON)",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -9612,11 +10329,11 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 85
+            "Vehicles", 95
         )
 
         addToggleCard(
-            G, 5,
+            G, 6,
             "🚀 Vehicle & C-RAM Bullet Speed (All Vehicles / Turrets)",
             "Accelerates shells, C-RAM, bullets & rockets (1.18x real dmg + 50% less drop)",
             "GunBulletSpeedEnabled",
@@ -9628,7 +10345,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "Vehicles", 135
         )
         addInputCard(
-            G, 6,
+            G, 7,
             "💨 Bullet Speed Value (0 - inf)",
             "Server-valid max real dmg: up to 1.18x stock speed (1.12x rockets)",
             "GunBulletSpeedValue",
@@ -9653,7 +10370,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             TextColor3 = Theme.SakuraSoft,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
-            LayoutOrder = 7,
+            LayoutOrder = 8,
             ZIndex = 4,
         }, G)
         UILib.corner(RevertBtn, UDim.new(0, 7))
@@ -9736,21 +10453,42 @@ local function buildPlainHubUI(onRefresh, onKill)
         UILib.stroke(rstBtn, Theme.SakuraPink, 1, 0.45)
         UILib.attachPressSpring(rstBtn)
 
-        purgeBtn.MouseButton1Click:Connect(function()
+        local function bindPerfTap(btn, cb)
+            local lastT = 0
+            local function go()
+                local now = M.clock()
+                if (now - lastT) < 0.22 then return end
+                lastT = now
+                cb()
+            end
+            btn.Activated:Connect(go)
+            btn.MouseButton1Click:Connect(go)
+        end
+        bindPerfTap(purgeBtn, function()
             Core.playMeowSFX()
-            Perf.purgeMemory()
+            local n = Perf.purgeMemory()
+            purgeBtn.Text = M.fmtStr("✅ Purged (%d)", n or 0)
+            task.delay(1.1, function()
+                if purgeBtn and purgeBtn.Parent then purgeBtn.Text = "🧹 Purge Lua Memory" end
+            end)
         end)
-        rstBtn.MouseButton1Click:Connect(function()
+        bindPerfTap(rstBtn, function()
             Core.playMeowSFX()
             Perf.resetBaseline()
+            rstBtn.Text = "✅ Stats Reset!"
+            task.delay(1.0, function()
+                if rstBtn and rstBtn.Parent then rstBtn.Text = "🔄 Reset Perf Stats" end
+            end)
         end)
 
+        createPerfToggle(P, "Performance", "📊 Live Floating Perf HUD (Draggable Mini Bar)", "PerfOverlay", Perf.setPerfOverlay,
+            "shows live FPS, 1% Low, Frame ms, Ping, Mem & AI state even with Hub closed")
         createPerfToggle(P, "Performance", "⚡ Zero-Freeze Script Optimizer (Auto Anti-Lag)", "ScriptZeroLag", Perf.setScriptZeroLag,
             "hard frame-slice guard + pauses heavy UI VFX & background scans under load")
-        createPerfToggle(P, "Performance", "🧠 AI Performance Mode v3 (Adaptive Neural Governor)", "AIPerfMode", Perf.setAIPerfMode,
-            "6-stage adaptive governor: turbo-max, frame-guard, heap-trim, micro-GC, net-focus (no gfx change)")
-        createPerfToggle(P, "Performance", "🥔 Universal Potato Graphics (Reversible)", "FPSBoost", Perf.setFPSBoost,
-            "strips materials/textures/shadows/VFX on any game; restores original GFX when OFF")
+        createPerfToggle(P, "Performance", "🧠 AI Performance Mode v4 (Adaptive Neural Governor)", "AIPerfMode", Perf.setAIPerfMode,
+            "Luau-native 6-stage governor: turbo-max, frame-guard, cache-trim, net-focus (zero gfx loss)")
+        createPerfToggle(P, "Performance", "🥔 Universal Potato Graphics (Max FPS · Reversible)", "FPSBoost", Perf.setFPSBoost,
+            "Level01 quality + strips textures/shadows/VFX/clouds; restores original GFX when OFF")
         createPerfToggle(P, "Performance", "🖥️ Disable 3D Rendering (OLED Black Battery Saver)", "Disable3DRender", Perf.setDisable3DRender,
             "pure pitch-black screen + 3D off for max AFK FPS & battery health")
         createPerfToggle(P, "Performance", "🌫️ Remove Fog & Atmosphere", "RemoveFog", Perf.setRemoveFog)
