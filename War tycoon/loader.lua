@@ -4087,8 +4087,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v36 ==="}
-        local compactParts = {"YUI_DUMP_v36"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v37 ==="}
+        local compactParts = {"YUI_DUMP_v37"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -6669,7 +6669,7 @@ local function enableLegacyRocketMetamethodHook()
 
         if method == "FireServer" or method == "InvokeServer" then
             local nArgs = select("#", ...)
-            local args = nil
+            local args = (nArgs > 0 and nArgs <= 12) and {...} or nil
             local modified = false
             local blockCall = false
 
@@ -6685,10 +6685,9 @@ local function enableLegacyRocketMetamethodHook()
                     end
                 end
 
-                if nArgs <= 0 or nArgs > 12 then
+                if not args then
                     return
                 end
-                args = {...}
 
                 -- 2. Pure-Lua stock-stats sanitizer (keeps server stats valid on RegisterTurretHit arg5!)
                 if GunMods.sanitizeRemoteArgs and GunMods.sanitizeRemoteArgs(args, nArgs, rName) then
