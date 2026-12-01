@@ -2388,6 +2388,8 @@ local RocketProxyStats = {
     tableFields = 0,
     redirects = 0,
     turretAimRedirs = 0,
+    turretHitRedirs = 0,
+    fireTurretRedirs = 0,
     legacyHooked = false,
 }
 local RemoteNameCache = setmetatable({}, {__mode = "k"})
@@ -2748,10 +2750,12 @@ local function getVehicleModelFromPart(part, charToSkip)
             end
             bestModel = cur
             local p = cur.Parent
-            if p == workspace or (p and STOP_CONTAINER_NAMES[p.Name]) then
+            if p == workspace
+                or (p and (STOP_CONTAINER_NAMES[p.Name] or isVehicleWorkspaceContainer(p)))
+                or (p and p.Parent and p.Parent.Name == "Game Systems") then
                 return cur
             end
-        elseif STOP_CONTAINER_NAMES[cur.Name] then
+        elseif STOP_CONTAINER_NAMES[cur.Name] or isVehicleWorkspaceContainer(cur) then
             break
         end
         cur = cur.Parent
@@ -2975,6 +2979,11 @@ local function isWindowOrPassPart(inst, inEnemyVeh)
         return true
     end
     local n = inst.Name:lower()
+    if n:find("floordetection", 1, true) or n:find("obstacledetector", 1, true) or n:find("detector", 1, true)
+        or n:find("sensor", 1, true) or n:find("rayignore", 1, true) or n:find("trigger", 1, true)
+        or (n == "collision" and not inst.CanCollide) then
+        return true
+    end
     if n:find("window", 1, true) or n:find("glass", 1, true) or n:find("windshield", 1, true) or n:find("windscreen", 1, true) or n:find("canopy", 1, true) or n:find("visor", 1, true) then
         return true
     end
@@ -3057,14 +3066,56 @@ do
     local WeaponTablesSet = setmetatable({}, {__mode = "k"})
     local WeaponTablesList = {} -- entries: {tbl = t, wKind = "explosive"|"mg"|"rocket", veh = model, origSpeed = num|nil}
     local VehWeaponProfiles = setmetatable({}, {__mode = "k"}) -- vehModel -> list of {wKind, origSpeed}
+    local TurretStockMap = setmetatable({}, {__mode = "k"}) -- weaponModel -> {FireRate=orig, OverheatIncrement=orig, RegenDelay=orig, BulletSpeed=orig, velocity=orig, BulletDrop=orig}
     local watcherConns = {}
     local vehModOpGen = 0
     local ModStats = {tablesTracked = 0, keysPatched = 0, gcTables = 0, acCalls = 0, acSilent = 0, acSpeed = 0, sanitizedSends = 0}
     GunMods.Stats = ModStats
     GunMods.TableVault = TableVault
+    GunMods.TurretStockMap = TurretStockMap
     GunMods.RecentRemotes = {}
     GunMods.SanitizedRemotes = {}
     GunMods.LastTurretAimSig = nil
+
+    local SANITIZE_STOCK_KEYS = {
+        "FireRate", "OverheatIncrement", "RegenDelay", "BulletSpeed", "velocity", "BulletDrop",
+        "CooldownTime", "OverheatCount", "FireCooldown", "FireDelay", "ShootDelay", "ShotDelay",
+    }
+
+    local function captureStockForWeaponModel(weaponModel, tbl)
+        if not (weaponModel and typeof(weaponModel) == "Instance" and type(tbl) == "table") then return nil end
+        local rec = TurretStockMap[weaponModel]
+        if not rec then
+            rec = {}
+            TurretStockMap[weaponModel] = rec
+        end
+        local bv = TableVault[tbl]
+        for _, k in ipairs(SANITIZE_STOCK_KEYS) do
+            if rec[k] == nil then
+                local origV = (bv and bv[k] and bv[k].orig) or rawget(tbl, k)
+                if type(origV) == "number" then
+                    rec[k] = origV
+                end
+            end
+        end
+        return rec
+    end
+
+    local function getOrCaptureStockForModel(model)
+        if not (model and typeof(model) == "Instance") then return nil end
+        local cached = TurretStockMap[model]
+        if cached then return cached end
+        for _, modName in ipairs({"Settings", "RocketSettings", "Config", "TurretSettings"}) do
+            local m = model:FindFirstChild(modName)
+            if m and m:IsA("ModuleScript") then
+                local okR, tbl = pcall(require, m)
+                if okR and type(tbl) == "table" then
+                    return captureStockForWeaponModel(model, tbl)
+                end
+            end
+        end
+        return nil
+    end
 
     local function describeTableKeysShort(tbl)
         local keys = {}
@@ -3114,7 +3165,7 @@ do
                 local fr = rawget(v, "FireRate")
                 local bs = rawget(v, "BulletSpeed") or rawget(v, "velocity")
                 if fr ~= nil or bs ~= nil then
-                    parts[#parts + 1] = M.fmtStr("tbl(FR=%s,BS=%s)", tostring(fr), tostring(bs))
+                    parts[#parts + 1] = M.fmtStr("tbl(FR=%s,BS=%s,%s)", tostring(fr), tostring(bs), describeTableKeysShort(v))
                 else
                     parts[#parts + 1] = "tbl" .. describeTableKeysShort(v)
                 end
@@ -3177,17 +3228,51 @@ do
     end
 
     function GunMods.sanitizeRemoteArgs(args, nArgs, rName)
-        if not GunMods.hasAnyMod() or nArgs <= 0 then
+        if nArgs <= 0 or (not GunMods.hasAnyMod() and ModStats.keysPatched <= 0) then
             return false
         end
+        -- Resolve exact stock stats for the weapon/turret Model passed in args (e.g. RegisterTurretHit arg1 = Mounted Turret)
+        local modelStock = nil
+        for i = 1, M.min(nArgs, 4) do
+            local a = args[i]
+            if typeof(a) == "Instance" and (a:IsA("Model") or a:IsA("Folder")) then
+                local st = getOrCaptureStockForModel(a)
+                if st and (st.FireRate ~= nil or st.BulletSpeed ~= nil or st.velocity ~= nil) then
+                    modelStock = st
+                    break
+                end
+            end
+        end
+
         local changed = false
         for i = 1, M.min(nArgs, 8) do
             local v = args[i]
             if type(v) == "table" then
                 local rep, ch = cloneAndRestoreVaultTable(v, 0)
                 if ch then
+                    v = rep
                     args[i] = rep
                     changed = true
+                end
+                -- Even if arg5 is a brand-new/cloned table NOT in TableVault (e.g. RegisterTurretHit tbl{FireRate=3600, BS=nil}),
+                -- force every modded key back to the weapon Model's EXACT stock value so server NEVER rejects any shot!
+                if modelStock then
+                    local cloned = nil
+                    for _, sk in ipairs(SANITIZE_STOCK_KEYS) do
+                        local curVal = rawget(v, sk)
+                        local stockVal = modelStock[sk]
+                        if type(curVal) == "number" and type(stockVal) == "number" and M.abs(curVal - stockVal) > 1e-4 then
+                            if not cloned then
+                                cloned = {}
+                                for tk, tv in pairs(v) do cloned[tk] = tv end
+                            end
+                            cloned[sk] = stockVal
+                        end
+                    end
+                    if cloned then
+                        args[i] = cloned
+                        changed = true
+                    end
                 end
             end
         end
@@ -3295,6 +3380,7 @@ do
                     or dn:find("missile", 1, true) or dn:find("torpedo", 1, true) or dn:find("turret", 1, true) then
                     local okR, tbl = pcall(require, d)
                     if okR and type(tbl) == "table" then
+                        if d.Parent then captureStockForWeaponModel(d.Parent, tbl) end
                         local bv = TableVault[tbl]
                         local spd = (bv and bv.BulletSpeed and bv.BulletSpeed.orig)
                             or (bv and bv.velocity and bv.velocity.orig)
@@ -3398,6 +3484,46 @@ do
             return curSpd, pick.gravity or Vector3.zero, pick.wireGuided == true, pick.maxRange or 4000, pick.turnSpeed or 80
         end
         return 560, Vector3.zero, false, 4000, 80
+    end
+
+    -- Exact rocket pod profile resolver for ANY vehicle (BMPT, Stryker, Helis, Planes, Ships, Submarines!)
+    function GunMods.getRocketProfileByModel(vehModel, originModel, weaponName, rocketName)
+        local profiles = vehModel and ensureVehicleWeaponProfiles(vehModel) or nil
+        if type(profiles) == "table" then
+            local wnLow = type(weaponName) == "string" and weaponName:lower() or nil
+            local rnLow = type(rocketName) == "string" and rocketName:lower() or nil
+            local best = nil
+            for i = 1, #profiles do
+                local pr = profiles[i]
+                if pr.wKind == "rocket" then
+                    if originModel and pr.parent and (pr.parent == originModel or pr.parent:IsDescendantOf(originModel) or originModel:IsDescendantOf(pr.parent)) then
+                        best = pr
+                        break
+                    end
+                    if wnLow and pr.parent and pr.parent.Name:lower() == wnLow then
+                        best = pr
+                        break
+                    end
+                    if rnLow then
+                        local prRn = rawget(pr.tbl, "RocketName")
+                        if type(prRn) == "string" and prRn:lower() == rnLow then
+                            best = pr
+                            break
+                        end
+                    end
+                    if not best then best = pr end
+                end
+            end
+            if best then
+                local curSpd = tonumber(rawget(best.tbl, "velocity"))
+                    or tonumber(rawget(best.tbl, "RocketSpeed"))
+                    or tonumber(rawget(best.tbl, "MissileSpeed"))
+                    or tonumber(rawget(best.tbl, "TorpedoSpeed"))
+                    or best.origSpeed or 560
+                return curSpd, best.gravity or Vector3.zero, best.wireGuided == true, best.maxRange or 4000, best.turnSpeed or 80
+            end
+        end
+        return GunMods.getVehicleRocketProfile(vehModel, true)
     end
 
     -- Anti-double-boost server-valid BulletSpeed resolver (single 1.18x boost, NEVER stacks over already-patched Settings!)
@@ -3680,6 +3806,7 @@ do
         end
         if not hasWeaponKey then return end
 
+        if inst and inst.Parent then captureStockForWeaponModel(inst.Parent, tbl) end
         local bv = TableVault[tbl]
         local origSpd = (bv and bv.BulletSpeed and bv.BulletSpeed.orig)
             or (bv and bv.velocity and bv.velocity.orig)
@@ -3846,6 +3973,12 @@ do
             or rawget(tbl, "BulletSize") ~= nil
             or rawget(tbl, "Sequential") ~= nil
             or rawget(tbl, "WireGuided") ~= nil
+            or rawget(tbl, "SmokePartOffset") ~= nil
+            or rawget(tbl, "TurnSpeed") ~= nil
+            or rawget(tbl, "WireTurnSpeed") ~= nil
+            or rawget(tbl, "Trigger") ~= nil
+            or rawget(tbl, "UtilitySettings") ~= nil
+            or rawget(tbl, "MinigunSpinMax") ~= nil
     end
 
     local function patchLiveGCWeaponTables()
@@ -4039,8 +4172,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v34 ==="}
-        local compactParts = {"YUI_DUMP_v34"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v35 ==="}
+        local compactParts = {"YUI_DUMP_v35"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4050,11 +4183,12 @@ do
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunFireRateSafeCap),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue))
-            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoAim=%s RocketRedir=%d AimRedir=%d",
+            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s FOV=%s AutoAim=%s Rkt=%d Aim=%d Hit=%d FT=%d",
                 ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
                 tostring(Env.sneeky_silent_aim), formatFovValue(Env.sneeky_fov_size),
-                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.turretAimRedirs)
+                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.turretAimRedirs,
+                RocketProxyStats.turretHitRedirs, RocketProxyStats.fireTurretRedirs)
             addLine(h1)
             addLine(h2)
             compactParts[#compactParts + 1] = h1
@@ -5405,6 +5539,10 @@ local ActiveHomingCasts = {}
 local ActiveGuidedMissiles = {} -- live in-flight manual/wire-guided missiles launched by local vehicle
 local lastRocketLaunchTime = -100
 local lastRocketLaunchOrigin = Vector3.zero
+local lastRocketLaunchIsWire = false
+local lastRocketLaunchSpd = 560
+local lastRocketLaunchGrav = Vector3.zero
+local lastRocketLaunchTurn = 80
 local missileLoftRp = RaycastParams.new()
 missileLoftRp.FilterType = Enum.RaycastFilterType.Exclude
 missileLoftRp.IgnoreWater = true
@@ -5443,13 +5581,17 @@ local VehicleAimState = {
     missileGuiding = false,
 }
 
-local function notifyLocalRocketLaunched(originHint)
+local function notifyLocalRocketLaunched(originHint, isWire, spd, grav, turnSpd)
     lastRocketLaunchTime = M.clock()
     if typeof(originHint) == "Vector3" and originHint.Magnitude > 5 then
         lastRocketLaunchOrigin = originHint
     elseif VehicleAimState.origin and VehicleAimState.origin.Magnitude > 5 then
         lastRocketLaunchOrigin = VehicleAimState.origin
     end
+    if isWire ~= nil then lastRocketLaunchIsWire = (isWire == true) end
+    if type(spd) == "number" and spd > 50 then lastRocketLaunchSpd = spd end
+    if typeof(grav) == "Vector3" then lastRocketLaunchGrav = grav end
+    if type(turnSpd) == "number" and turnSpd > 5 then lastRocketLaunchTurn = turnSpd end
 end
 
 local function getMissilePartPos(inst)
@@ -5949,8 +6091,15 @@ local function updateVehicleAimState(dt)
         rocketSpd, rocketGrav, isWireGuided, _, rocketTurnSpd = GunMods.getVehicleRocketProfile(myVeh, true)
     end
     local liveMissile = getActiveGuidedMissileState(now)
-    local recentWireLaunch = isWireGuided and ((now - lastRocketLaunchTime) <= 7.0)
-    local isGuidingMissile = (liveMissile ~= nil) or recentWireLaunch
+    -- Only hold missile-guidance mode while a live wire-guided missile exists in flight (or 1.2s spawn grace window)!
+    -- Prevents cannons/MGs from over-leading after the missile impacts!
+    local recentWireLaunch = (isWireGuided or lastRocketLaunchIsWire) and ((now - lastRocketLaunchTime) <= 1.25)
+    local isGuidingMissile = ((liveMissile ~= nil) and (isWireGuided or lastRocketLaunchIsWire)) or recentWireLaunch
+    if isGuidingMissile and lastRocketLaunchSpd > 50 then
+        rocketSpd = lastRocketLaunchSpd
+        rocketGrav = lastRocketLaunchGrav
+        rocketTurnSpd = lastRocketLaunchTurn
+    end
 
     -- Anti-Flicker Target Lock Hysteresis:
     -- While a manual/wire-guided missile is in flight, NEVER let a passing enemy hijack lock mid-flight!
@@ -6615,21 +6764,109 @@ local function enableLegacyRocketMetamethodHook()
             local allowRocketRedir = (refs.autoTurret or refs.silentAim)
             local rTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
             local isTurretAim = (refs.turretAimRemotes and refs.turretAimRemotes[self] ~= nil) or (rl == "turretaim" or rl == "aimturret")
+            local isFireTurret = (rl == "fireturret" or rl:find("fireturret", 1, true) ~= nil)
+            local isRegTurretHit = (rl == "registerturrethit" or (rl:find("turret", 1, true) ~= nil and rl:find("hit", 1, true) ~= nil))
             local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rTag and rTag:find("wire", 1, true) ~= nil) or (rl:find("wirepos", 1, true) ~= nil)
             local isFireRocket = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rTag ~= nil and not isWire) or (rl == "firerocket")
 
-            -- Always track local rocket launches so live in-flight manual missile guidance arms immediately!
+            -- Always track local rocket launches with exact pod Origin + Settings so live manual missile guidance arms immediately!
             if isFireRocket then
-                notifyLocalRocketLaunched(refs.rocketOrigin)
+                local podOrig = refs.rocketOrigin
+                local podSpd, podGrav, podWire, podTurn = nil, nil, nil, nil
+                if args and typeof(args[1]) == "table" then
+                    local t1 = args[1]
+                    if typeof(t1.Origin) == "Vector3" and t1.Origin.Magnitude > 5 then podOrig = t1.Origin end
+                    local vehArg = (typeof(t1.Vehicle) == "Instance") and t1.Vehicle or VehicleAimState.myVeh
+                    local origMod = (typeof(t1.OriginModel) == "Instance") and t1.OriginModel or nil
+                    if GunMods.getRocketProfileByModel and vehArg then
+                        podSpd, podGrav, podWire, _, podTurn = GunMods.getRocketProfileByModel(vehArg, origMod, t1.WeaponName, t1.RocketName)
+                    end
+                    if type(t1.Behavior) == "string" and t1.Behavior:lower():find("wire", 1, true) then
+                        podWire = true
+                    end
+                end
+                notifyLocalRocketLaunched(podOrig, podWire, podSpd, podGrav, podTurn)
             end
 
-            -- 1. Direct Server-Authoritative TurretAim & WirePos Guidance (100% consistent on Mobile & PC!)
+            -- 1. Direct Server-Authoritative TurretAim, FireTurret, RegisterTurretHit & WirePos (WORKS ON EVERY VEHICLE WEAPON!)
             if isTurretAim and refs.autoTurret and refs.vehActive and refs.allowMouseAim and args and nArgs >= 1 then
                 local guidePt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
                 if typeof(args[1]) == "Vector3" and guidePt and guidePt.Magnitude > 1 then
                     args[1] = guidePt
                     RocketProxyStats.turretAimRedirs += 1
                     modified = true
+                end
+            elseif isFireTurret and refs.silentAim and args and nArgs >= 4 then
+                -- FireTurret:FireServer(vehicleModel, turretModel, smokePart, origin, dir, ...)
+                -- Redirects turret firing direction straight onto locked target for EVERY vehicle weapon!
+                local smokePart = (typeof(args[3]) == "Instance" and args[3]:IsA("BasePart")) and args[3] or nil
+                local shotOrigin = (smokePart and smokePart.Position) or (typeof(args[4]) == "Vector3" and args[4]) or refs.rocketOrigin
+                local aimPt = (refs.vehActive and refs.exactAimPos and refs.exactAimPos.Magnitude > 1) and refs.exactAimPos
+                    or (refs.targetPart and refs.targetPart.Parent and refs.targetPart.Position) or nil
+                if not aimPt and Env.__YUI_SILENT_GET_TARGET then
+                    local okT, tp = pcall(Env.__YUI_SILENT_GET_TARGET, shotOrigin, true, false)
+                    if okT and tp and tp.Parent then aimPt = tp.Position end
+                end
+                if aimPt then
+                    local d = aimPt - shotOrigin
+                    if d.Magnitude > 0.001 then
+                        local unitD = d.Unit
+                        for i = 4, M.min(nArgs, 6) do
+                            local v = args[i]
+                            if typeof(v) == "Vector3" then
+                                local vm = v.Magnitude
+                                if vm > 0.01 and vm <= 2.5 then
+                                    args[i] = unitD * vm
+                                    RocketProxyStats.fireTurretRedirs += 1
+                                    modified = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            elseif isRegTurretHit and refs.silentAim and args and nArgs >= 4 and typeof(args[4]) == "table" then
+                -- RegisterTurretHit:FireServer(turretModel, smokePart, vehicleModel, hitTbl{hitPart,hitPoint,normal,origin,direction}, statsTbl)
+                -- Universal Vehicle Silent Aim + 100% Wallbang Headshot guarantee across ALL Tanks, APCs, BMPT, Stryker, Helis, Planes, Ships, Subs & C-RAM!
+                local hitTbl = args[4]
+                local smokePart = (typeof(args[2]) == "Instance" and args[2]:IsA("BasePart")) and args[2] or nil
+                local shotOrigin = (typeof(hitTbl.origin) == "Vector3" and hitTbl.origin.Magnitude > 1 and hitTbl.origin)
+                    or (smokePart and smokePart.Position)
+                    or refs.rocketOrigin
+                local getter = Env.__YUI_SILENT_GET_TARGET
+                local tPart, tChar, tPlr = nil, nil, nil
+                if getter then
+                    local okG, gp, _, gc, gplr = pcall(getter, shotOrigin, true, false)
+                    if okG and gp and gp.Parent then
+                        tPart, tChar, tPlr = gp, gc, gplr
+                    end
+                end
+                if not (tPart and tPart.Parent) and refs.targetPart and refs.targetPart.Parent then
+                    tPart, tChar = refs.targetPart, refs.targetChar
+                end
+                if tPart and tPart.Parent then
+                    -- Wallbang ON: ALWAYS force strict Headshot regardless of vehicle/armor/walls!
+                    if Env.sneeky_wallbang then
+                        local strictHead = (tPlr and PlayerCache[tPlr] and PlayerCache[tPlr].head)
+                            or (tChar and tChar:FindFirstChild("Head"))
+                        if strictHead and strictHead.Parent then
+                            tPart = strictHead
+                        end
+                    end
+                    local tPos = tPart.Position
+                    local d = tPos - shotOrigin
+                    if d.Magnitude > 0.001 then
+                        local unitD = d.Unit
+                        local newHit = {}
+                        for hk, hv in pairs(hitTbl) do newHit[hk] = hv end
+                        newHit.hitPart = tPart
+                        newHit.hitPoint = tPos
+                        newHit.direction = unitD
+                        newHit.normal = -unitD
+                        args[4] = newHit
+                        RocketProxyStats.turretHitRedirs += 1
+                        modified = true
+                    end
                 end
             elseif isWire and allowRocketRedir and refs.hasRocketTarget and args and nArgs >= 1 then
                 local guidePt = (refs.wireGuidePt and refs.wireGuidePt.Magnitude > 1) and refs.wireGuidePt or refs.rocketAimPt
@@ -6649,17 +6886,36 @@ local function enableLegacyRocketMetamethodHook()
                         end
                     end
                 end
-            -- 2. Direct FireRocket:FireServer(tbl) AND loose-arg rocket launch redirect!
+            -- 2. Direct FireRocket:FireServer(tbl) AND loose-arg rocket launch redirect (exact per-pod speed & Origin!)
             elseif isFireRocket and allowRocketRedir and refs.hasRocketTarget and args and nArgs >= 1 then
                 if typeof(args[1]) == "table" then
+                    local t1 = args[1]
                     local kPreview = {}
                     local kn = 0
-                    for k, v in pairs(args[1]) do
+                    for k, v in pairs(t1) do
                         kn += 1
                         if kn <= 10 then kPreview[#kPreview + 1] = tostring(k) .. ":" .. typeof(v) end
                     end
                     Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(tbl{%s})", tostring(rName or "FireRocket"), table.concat(kPreview, ","))
-                    local rep, ch = rewriteRocketTable(args[1], refs.rocketAimPt, refs.rocketOrigin, 0)
+                    local podOrig = (typeof(t1.Origin) == "Vector3" and t1.Origin.Magnitude > 5) and t1.Origin or refs.rocketOrigin
+                    local exactAimPt = refs.rocketAimPt
+                    if refs.targetPart and refs.targetPart.Parent then
+                        local vehArg = (typeof(t1.Vehicle) == "Instance") and t1.Vehicle or VehicleAimState.myVeh
+                        local origMod = (typeof(t1.OriginModel) == "Instance") and t1.OriginModel or nil
+                        local podSpd, podGrav, _, _, podTurn = 560, Vector3.zero, false, 4000, 80
+                        if GunMods.getRocketProfileByModel and vehArg then
+                            podSpd, podGrav, _, _, podTurn = GunMods.getRocketProfileByModel(vehArg, origMod, t1.WeaponName, t1.RocketName)
+                        end
+                        if Config.GunBulletSpeedEnabled then
+                            podSpd = M.min(M.max(podSpd, GunMods.getEffSpeed() or podSpd), podSpd * 1.12)
+                        end
+                        exactAimPt = computeAdvancedMissileGuidance(
+                            podOrig, nil, refs.targetPart, VehicleAimState.targetEntry, VehicleAimState.targetMode,
+                            podSpd, podGrav, podTurn, Vector3.zero, VehicleAimState.smoothedVel, VehicleAimState.smoothedAccel,
+                            refs.targetChar, refs.targetVeh, vehArg
+                        )
+                    end
+                    local rep, ch = rewriteRocketTable(t1, exactAimPt, podOrig, 0)
                     if ch then
                         args[1] = rep
                         RocketProxyStats.redirects += 1
@@ -7124,7 +7380,7 @@ local function setupWarTycoonBulletHook()
                 local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
                 local launchVel = (type(velocity) == "number") and shotSpeed or (unitDir * shotSpeed)
 
-                local useWindowPierce = (not useWallbang) and (cMode == "HEAD") and (cPierceWin == true)
+                local useWindowPierce = (not useWallbang) and (cMode == "HEAD")
                 local useVehicleHit = (cMode == "VEHICLE") and not (useWallbang and cPlr ~= nil)
                 local useWhitelist = (useWallbang or useWindowPierce or useVehicleHit)
 
@@ -7142,7 +7398,7 @@ local function setupWarTycoonBulletHook()
                         return not (hitInst and (hitInst == c or hitInst:IsDescendantOf(c)))
                     end
                 elseif useVehicleHit then
-                    -- Unmanned Submarine / AC-130 OR Armored Vehicle (Wallbang OFF): hit the vehicle hull/hitbox cleanly
+                    -- Unmanned Submarine / AC-130 OR Armored Vehicle (Wallbang OFF): hit the real damageable hull cleanly (pierce FloorDetection/ObstacleDetector/Glass)
                     targetParams = RaycastParams.new()
                     targetParams.FilterType = Enum.RaycastFilterType.Include
                     targetParams.FilterDescendantsInstances = {cVeh or c}
@@ -10429,7 +10685,12 @@ local function buildPlainHubUI(onRefresh, onKill)
             function() return Config.GunFireRateEnabled end,
             function(v)
                 Config.GunFireRateEnabled = v
-                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "firerate") end
+                if v then
+                    pcall(enableLegacyRocketMetamethodHook)
+                    task.spawn(GunMods.applyAll)
+                else
+                    task.spawn(GunMods.restoreCategory, "firerate")
+                end
             end,
             "Vehicles", 45
         )
@@ -10478,7 +10739,12 @@ local function buildPlainHubUI(onRefresh, onKill)
             function() return Config.GunBulletSpeedEnabled end,
             function(v)
                 Config.GunBulletSpeedEnabled = v
-                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "speed") end
+                if v then
+                    pcall(enableLegacyRocketMetamethodHook)
+                    task.spawn(GunMods.applyAll)
+                else
+                    task.spawn(GunMods.restoreCategory, "speed")
+                end
             end,
             "Vehicles", 135
         )
