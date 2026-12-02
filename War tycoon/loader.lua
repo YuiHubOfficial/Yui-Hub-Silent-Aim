@@ -19,7 +19,7 @@ end
 -- No network request or upload is performed.
 ----------------------------------------------------------------
 local YUI_AVATAR_FILE = "yui_avatar.jpg"
-local YUI_AVATAR_BASE64 = [[
+local YUI_AVATAR_BASE64 = [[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
 ]]
 
 local function decodeYuiAvatarBase64(encoded)
@@ -373,12 +373,14 @@ local DefaultConfig = {
     CycleJump        = 1,
     CycleRate        = 100,
 
-    FlyEnabled       = false,
-    FlySpeed         = 80,
-    NoFallDamage     = true,
-    WalkOnWater      = false,
-    WalkSpeedEnabled = false,
-    WalkSpeedValue   = 100,
+    FlyEnabled          = false,
+    FlySpeed            = 80,
+    NoFallDamage        = true,
+    WalkOnWater         = false,
+    WalkSpeedEnabled    = false,
+    WalkSpeedValue      = 100,
+    VehicleSpeedEnabled = false,
+    VehicleSpeedMPH     = 120,
 
     Active           = true,
     Minimized        = false,
@@ -3010,7 +3012,8 @@ local function isWindowOrPassPart(inst, inEnemyVeh)
         return true
     end
     local n = inst.Name:lower()
-    if n:find("window", 1, true) or n:find("glass", 1, true) or n:find("windshield", 1, true) or n:find("windscreen", 1, true) or n:find("canopy", 1, true) or n:find("visor", 1, true) then
+    if n:find("window", 1, true) or n:find("glass", 1, true) or n:find("windshield", 1, true) or n:find("windscreen", 1, true) or n:find("canopy", 1, true) or n:find("visor", 1, true)
+        or n == "water" or n:find("waterplane", 1, true) or n:find("watersurface", 1, true) or n:find("ocean", 1, true) or n:find("sea", 1, true) then
         return true
     end
     if inst.Material == Enum.Material.Glass then
@@ -3294,45 +3297,9 @@ do
         return changed and clone or tbl, changed
     end
 
-    -- Pure-Lua remote table sanitizer (ZERO :IsA / :FindFirstChild / require calls — 100% safe inside __namecall!)
-    function GunMods.sanitizeRemoteArgs(args, nArgs, rName)
-        if nArgs <= 0 then
-            return false
-        end
-        local stockMap = nil
-        for i = 1, M.min(nArgs, 3) do
-            local a = args[i]
-            if a ~= nil then
-                local st = TurretStockStats[a]
-                if st then
-                    stockMap = st
-                    break
-                end
-            end
-        end
-
-        if not stockMap and not GunMods.hasAnyMod() and next(TableVault) == nil then
-            return false
-        end
-
-        local changed = false
-        for i = 1, M.min(nArgs, 8) do
-            local v = args[i]
-            if type(v) == "table" then
-                local rep, ch = cloneAndRestoreTableWithStock(v, stockMap, 0)
-                if ch then
-                    args[i] = rep
-                    changed = true
-                end
-            end
-        end
-        if changed then
-            ModStats.sanitizedSends += 1
-            if rName then
-                GunMods.SanitizedRemotes[rName] = (GunMods.SanitizedRemotes[rName] or 0) + 1
-            end
-        end
-        return changed
+    -- Never mutate RegisterTurretHit arg5 (proven in v42 dump: mutating arg5 breaks 100% of turret damage!).
+    function GunMods.sanitizeRemoteArgs()
+        return false
     end
 
     local VEHICLE_WS_LIST = {
@@ -3696,9 +3663,11 @@ do
             or kl:find("gamepass", 1, true) or kl:find("productid", 1, true) or kl:find("robux", 1, true) then
             return nil, nil
         end
-        if kl == "cooldowntime" or kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
-            -- Never mutate overheat/cooldown keys (keeps client & server overheat counters 100% synced on BMPT Terminator, Stryker & all vehicles!)
+        if kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
+            -- Never mutate overheat count/increment (keeps client & server overheat counters 100% synced!)
             return nil, nil
+        elseif kl == "cooldowntime" then
+            return "firerate", "cooldown"
         elseif kl == "bulletdrop" then
             return "speed", "drop"
         elseif RPM_KEY_SET[kl] then
@@ -3723,6 +3692,10 @@ do
             if not Config.GunFireRateEnabled then
                 return nil
             end
+            if mode == "cooldown" then
+                -- Trim overheat cooldown to 0.80x so MGs & autocannons cool down faster while staying server-valid
+                return M.max(0.5, M.floor(origVal * 0.80 * 100 + 0.5) / 100)
+            end
             local _, _, desiredDelay = GunMods.getFireRates()
             local origDelay, unitKind
             if mode == "delay" then
@@ -3738,12 +3711,24 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
+            -- Proven War Tycoon Real-Damage Fast FireRate (from v28-fixed + C-RAM & multi-rocket support):
+            --   • Autocannons & Explosive MGs (orig < 600 RPM, e.g. Stryker 250/500, BMPT 325): boosts straight up to 600 RPM (up to 2.4x faster!)
+            --   • Multi-Rocket Pods (e.g. BMPT 140, Stryker 250/300): boosts up to 1.45x (capped at 600 RPM)
+            --   • High-RPM stock MGs (600–899 RPM, e.g. BMPT Coax 625): stays stock (or up to 650) so server NEVER drops damage packets!
+            --   • Rotary / C-RAM (>= 900 RPM, e.g. CRAM 1000): boosts up to 1.20x (1000 -> 1200 RPM)
             local origRpm = 60 / origDelay
-            local desiredRpm = 60 / M.max(0.01, desiredDelay)
-            -- Automatic Real-Damage Calibration: keeps every fired round inside War Tycoon's
-            -- server cadence & overheat validation window so EVERY shot deals 100% real damage!
-            local mult = (origRpm >= 900) and 1.16 or ((origRpm >= 600) and 1.14 or 1.12)
-            local effRpm = M.min(M.max(origRpm, desiredRpm), origRpm * mult)
+            local desiredRpm = 60 / M.max(0.008, desiredDelay)
+            local maxSafeRpm
+            if origRpm >= 900 then
+                maxSafeRpm = origRpm * 1.20
+            elseif origRpm >= 600 then
+                maxSafeRpm = origRpm
+            elseif wKind == "rocket" then
+                maxSafeRpm = M.min(origRpm * 1.45, 600)
+            else
+                maxSafeRpm = 600
+            end
+            local effRpm = M.min(M.max(origRpm, desiredRpm), M.max(origRpm, maxSafeRpm))
             effRpm = M.max(1, M.floor(effRpm + 0.5))
             local effDelay = 60 / effRpm
             if unitKind == "delay" then return effDelay
@@ -4300,8 +4285,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v42 ==="}
-        local compactParts = {"YUI_DUMP_v42"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v43 ==="}
+        local compactParts = {"YUI_DUMP_v43"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4934,39 +4919,82 @@ local function isAC130Model(model)
         or pl:find("ac130", 1, true) ~= nil
 end
 
+local SubScanCfg = {
+    nameKw = {
+        "submarine", "sub ", " sub", "u-boat", "uboat", "los angeles", "ohio", "typhoon",
+        "akula", "virginia", "seawolf", "borei", "nautilus", "columbia", "astute", "kilo",
+        "kursk", "yasen", "oscar", "delta", "scorpene", "barracuda", "vanguard", "triumphant",
+        "trafalgar", "soryu", "taigei", "gotland", "type 212", "type 094", "type 093",
+        "project 941", "red october", "ssn-", "ssbn", "ssgn", "k-141", "i-400", "surcouf",
+        "albacore", "barbel", "skipjack", "permit", "sturgeon", "narwhal", "boomer",
+    },
+    structKw = {
+        "periscope", "torpedo", "ballast", "conning", "diveplane", "dive plane",
+        "submerge", "sonar", "subconfig", "submarineconfig", "depthgauge", "depth",
+    },
+    skipFolders = {
+        ["acs_workspace"] = true, ["firedamage"] = true, ["debris"] = true,
+        ["crates"] = true, ["collectibles"] = true, ["airdrops"] = true,
+        ["capturepoints"] = true, ["warehouse"] = true, ["map"] = true,
+    },
+    cache = setmetatable({}, {__mode = "k"}),
+}
+
 local function isSubmarineModel(model, hintCat)
     if not (model and model.Parent) then return false end
     local ml = model.Name:lower()
     local pl = (model.Parent and model.Parent.Name or ""):lower()
     if ml:find("spawner", 1, true) or ml:find("dock", 1, true) or ml:find("pad", 1, true)
         or ml:find("button", 1, true) or ml:find("door", 1, true) or ml:find("hatch", 1, true)
-        or ml:find("console", 1, true) or ml:find("panel", 1, true) then
+        or ml:find("console", 1, true) or ml:find("panel", 1, true) or ml:find("room", 1, true)
+        or ml:find("bunker", 1, true) or ml:find("building", 1, true) then
         return false
     end
-    return hintCat == "Submarine"
-        or pl:find("sub", 1, true) ~= nil
-        or ml:find("submarine", 1, true) ~= nil
-        or ml:find("u-boat", 1, true) ~= nil
-        or ml:find("uboat", 1, true) ~= nil
-        or ml:find("los angeles", 1, true) ~= nil
-        or ml:find("ohio", 1, true) ~= nil
-        or ml:find("typhoon", 1, true) ~= nil
-        or ml:find("akula", 1, true) ~= nil
-        or ml:find("virginia", 1, true) ~= nil
-        or ml:find("seawolf", 1, true) ~= nil
-        or ml:find("borei", 1, true) ~= nil
-        or ml:find("nautilus", 1, true) ~= nil
-        or ml:find("columbia", 1, true) ~= nil
-        or ml:find("astute", 1, true) ~= nil
-        or ml:find("kilo", 1, true) ~= nil
-        or ml:find("sub", 1, true) ~= nil
+    if hintCat == "Submarine" or pl:find("sub", 1, true) ~= nil then
+        return true
+    end
+    local padded = " " .. ml .. " "
+    for _, kw in ipairs(SubScanCfg.nameKw) do
+        if padded:find(kw, 1, true) or ml:find(kw, 1, true) then
+            return true
+        end
+    end
+    if ml:find("sub", 1, true) and not ml:find("substation", 1, true) and not ml:find("subway", 1, true) then
+        return true
+    end
+    -- Structural fallback: catches ANY submarine class/name in War Tycoon (even inside Boat/Ship/Naval Workspace!)
+    if pl:find("boat", 1, true) or pl:find("ship", 1, true) or pl:find("naval", 1, true)
+        or pl:find("water", 1, true) or pl:find("sea", 1, true) or pl:find("veh", 1, true)
+        or pl == "game systems" or pl == "workspace" then
+        local cached = SubScanCfg.cache[model]
+        if cached ~= nil then return cached end
+        local hits = 0
+        for _, d in ipairs(model:GetDescendants()) do
+            local dl = d.Name:lower()
+            for _, kw in ipairs(SubScanCfg.structKw) do
+                if dl:find(kw, 1, true) then
+                    if kw == "periscope" or kw == "ballast" or kw == "conning" or kw == "submerge"
+                        or kw == "subconfig" or kw == "submarineconfig" or kw == "diveplane" or kw == "dive plane" then
+                        SubScanCfg.cache[model] = true
+                        return true
+                    end
+                    hits += 1
+                    if hits >= 2 then
+                        SubScanCfg.cache[model] = true
+                        return true
+                    end
+                    break
+                end
+            end
+        end
+        SubScanCfg.cache[model] = false
+    end
+    return false
 end
 
--- Strictly detects ONLY Submarines and AC-130 Gunships (remote/unmanned vehicles where the player is not inside).
--- Regular planes, jets & helicopters are NOT added here because their pilots are already detected by the player loop.
+-- Detects Submarines and AC-130 Gunships across ALL Game Systems & workspace folders!
 local function classifySubOrAC130(model, hintCat)
     if not (model and model.Parent and model:IsA("Model")) then return nil end
-    -- Never treat tycoon static buildings/props inside Tycoons/PurchasedObjects as live targets
     local p = model.Parent
     while p and p ~= workspace do
         if p.Name == "PurchasedObjects" or p.Name == "Tycoons" or p.Name == "Tycoon" then
@@ -5061,7 +5089,7 @@ local function getBestVehicleTargetPart(model, cat)
     local okP, pivCF = pcall(model.GetPivot, model)
     local centerPos = (okP and pivCF) and pivCF.Position or nil
     local okBB, _, bbSz = pcall(model.GetBoundingBox, model)
-    local boundRadius = (okBB and bbSz) and M.clamp(bbSz.Magnitude * 0.28, 8, 70) or 20
+    local boundRadius = (okBB and bbSz) and M.clamp(bbSz.Magnitude * 0.28, 8, 85) or 22
 
     local bestPart, bestScore = nil, -1e9
     local prim = model.PrimaryPart
@@ -5083,6 +5111,7 @@ local function getBestVehicleTargetPart(model, cat)
                     or nl:find("tower", 1, true) ~= nil
                     or nl:find("sail", 1, true) ~= nil
                     or nl:find("conning", 1, true) ~= nil
+                    or nl:find("periscope", 1, true) ~= nil
                     or nl:find("engine", 1, true) ~= nil
                     or nl:find("wing", 1, true) ~= nil
 
@@ -5115,8 +5144,12 @@ local function getBestVehicleTargetPart(model, cat)
                     if centerPos then
                         score -= (d.Position - centerPos).Magnitude * 8
                     end
-                    if cat == "Submarine" and (nl:find("tower", 1, true) or nl:find("sail", 1, true) or nl:find("conning", 1, true) or nl:find("hull", 1, true)) then
-                        score += 1800
+                    if cat == "Submarine" then
+                        if nl:find("tower", 1, true) or nl:find("sail", 1, true) or nl:find("conning", 1, true) or nl:find("hull", 1, true) then
+                            score += 2600
+                        end
+                        -- Favor higher (less deeply submerged) solid parts of the submarine hull/tower!
+                        score += M.clamp(d.Position.Y * 18, -800, 1200)
                     end
                     if score > bestScore then
                         bestScore = score
@@ -5142,7 +5175,7 @@ end
 
 local function refreshSubAndAC130List()
     local now = M.clock()
-    if (now - lastSubAC130Scan) < 0.65 then
+    if (now - lastSubAC130Scan) < 0.55 then
         return TrackedSubAndAC130
     end
     lastSubAC130Scan = now
@@ -5156,7 +5189,7 @@ local function refreshSubAndAC130List()
         end
     end
 
-    -- 1. Live VehicleESP tracked models (filtered strictly to Submarine / AC130)
+    -- 1. Live VehicleESP tracked models
     local vesTracked = Runtime.VehicleESP and Runtime.VehicleESP.Tracked
     if type(vesTracked) == "table" then
         for m, hintCat in pairs(vesTracked) do
@@ -5164,7 +5197,7 @@ local function refreshSubAndAC130List()
         end
     end
 
-    -- 2. Scan Game Systems folders & direct children for Submarines and AC-130 Gunships
+    -- 2. Scan ALL non-debris folders & models inside Game Systems (catches Submarines regardless of folder name!)
     local gs = workspace:FindFirstChild("Game Systems")
     if gs then
         for _, ch in ipairs(gs:GetChildren()) do
@@ -5172,17 +5205,16 @@ local function refreshSubAndAC130List()
                 tryAdd(ch, nil)
             elseif ch:IsA("Folder") then
                 local nl = ch.Name:lower()
-                if nl:find("sub", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true)
-                    or nl:find("naval", 1, true) or nl:find("gunship", 1, true) or nl:find("plane", 1, true)
-                    or nl:find("aircraft", 1, true) or nl:find("air", 1, true) or nl:find("ac-130", 1, true)
-                    or nl:find("ac130", 1, true) or nl:find("killstreak", 1, true) then
+                if not SubScanCfg.skipFolders[nl] then
+                    local hint = nl:find("sub", 1, true) and "Submarine" or nil
                     for _, sub in ipairs(ch:GetChildren()) do
                         if sub:IsA("Model") then
-                            tryAdd(sub, nl:find("sub", 1, true) and "Submarine" or nil)
+                            tryAdd(sub, hint)
                         elseif sub:IsA("Folder") then
+                            local subHint = sub.Name:lower():find("sub", 1, true) and "Submarine" or hint
                             for _, sub2 in ipairs(sub:GetChildren()) do
                                 if sub2:IsA("Model") then
-                                    tryAdd(sub2, nil)
+                                    tryAdd(sub2, subHint)
                                 end
                             end
                         end
@@ -5199,10 +5231,11 @@ local function refreshSubAndAC130List()
         elseif ch:IsA("Folder") then
             local nl = ch.Name:lower()
             if nl:find("gunship", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true)
-                or nl:find("sub", 1, true) then
+                or nl:find("sub", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true) or nl:find("naval", 1, true) then
+                local hint = nl:find("sub", 1, true) and "Submarine" or nil
                 for _, sub in ipairs(ch:GetChildren()) do
                     if sub:IsA("Model") then
-                        tryAdd(sub, nl:find("sub", 1, true) and "Submarine" or nil)
+                        tryAdd(sub, hint)
                     end
                 end
             end
@@ -5231,9 +5264,26 @@ function GunMods.dumpSubAndAC130(addLine, compactParts)
             compactParts[#compactParts + 1] = M.fmtStr("%s:%s(own=%s)", tostring(rec.cat), m.Name, tostring(owned))
         end
     end
+    local gs = workspace:FindFirstChild("Game Systems")
+    if gs then
+        local navalNames = {}
+        for _, f in ipairs(gs:GetChildren()) do
+            local fl = f.Name:lower()
+            if fl:find("sub", 1, true) or fl:find("boat", 1, true) or fl:find("ship", 1, true) or fl:find("naval", 1, true) or fl:find("gunship", 1, true) then
+                local chN = {}
+                for _, c in ipairs(f:GetChildren()) do chN[#chN + 1] = c.Name end
+                navalNames[#navalNames + 1] = f.Name .. "[" .. table.concat(chN, ",") .. "]"
+            end
+        end
+        if #navalNames > 0 then
+            local nLine = "Naval/Gunship Folders: " .. table.concat(navalNames, " | ")
+            addLine(nLine)
+            compactParts[#compactParts + 1] = nLine
+        end
+    end
 end
 
-local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
+local function resolveVehicleTargetVisibility(origin, aimPart, vehModel, vCat)
     local localChar = Player.Character
     if not (localChar and aimPart and aimPart.Parent and vehModel and vehModel.Parent) then
         return false, nil
@@ -5256,7 +5306,7 @@ local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
 
     refreshRayFilter(localChar)
     local curOrigin = origin
-    for _ = 1, 10 do
+    for _ = 1, 14 do
         if (targetPos - curOrigin):Dot(unitDir) <= 0.1 then
             return true, aimPart
         end
@@ -5274,6 +5324,9 @@ local function resolveVehicleTargetVisibility(origin, aimPart, vehModel)
             return false, nil
         elseif isWindowOrPassPart(hit.Instance, false) then
             curOrigin = hit.Position + unitDir * 0.12
+        elseif vCat == "Submarine" and (hit.Material == Enum.Material.Water or hit.Instance:IsA("Terrain")) and hit.Position.Y <= 12 then
+            -- Submerged submarines lie below water/ocean level: allow lock cleanly!
+            return true, aimPart
         else
             return false, nil
         end
@@ -5467,9 +5520,9 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
                         end
                     end
 
-                    local okVis, hitPart = resolveVehicleTargetVisibility(origin, aimPart, vModel)
+                    local okVis, hitPart = resolveVehicleTargetVisibility(origin, aimPart, vModel, vCat)
                     if not okVis and (fallbackOrigin1 - origin).Magnitude > 0.5 then
-                        okVis, hitPart = resolveVehicleTargetVisibility(fallbackOrigin1, aimPart, vModel)
+                        okVis, hitPart = resolveVehicleTargetVisibility(fallbackOrigin1, aimPart, vModel, vCat)
                     end
                     if not okVis or not hitPart then continue end
 
@@ -8912,6 +8965,154 @@ do
         end
         CharPhysics.applyWalkSpeed()
     end
+
+    -- Ground Vehicle Speed (MPH) — Works on ALL War Tycoon Ground Vehicles, Tanks, APCs & Hovercrafts!
+    -- Uses 1 MPH = 1.47 studs/s (War Tycoon A-Chassis speedometer scale), preserves Y gravity (zero fling!).
+    local vehSeatBackup = setmetatable({}, {__mode = "k"})
+    local vehChassisBackup = setmetatable({}, {__mode = "k"})
+    local lastPatchedSpeedVeh = nil
+    local lastSpeedDtT = 0
+
+    function CharPhysics.restoreVehicleSpeed()
+        for seat, rec in pairs(vehSeatBackup) do
+            if seat and seat.Parent and seat:IsA("VehicleSeat") then
+                pcall(function()
+                    seat.MaxSpeed = rec.maxSpeed
+                    seat.Torque = rec.torque
+                end)
+            end
+            vehSeatBackup[seat] = nil
+        end
+        for tbl, rec in pairs(vehChassisBackup) do
+            if type(tbl) == "table" then
+                for k, origV in pairs(rec) do
+                    pcall(function() tbl[k] = origV end)
+                end
+            end
+            vehChassisBackup[tbl] = nil
+        end
+        lastPatchedSpeedVeh = nil
+    end
+
+    local function applyChassisTuneSpeed(veh, targetMph, targetStuds)
+        if not (veh and veh.Parent) then return end
+        for _, d in ipairs(veh:GetDescendants()) do
+            if d:IsA("ModuleScript") then
+                local nl = d.Name:lower()
+                if nl:find("tune", 1, true) or nl == "tankconfig" or nl:find("chassis", 1, true) then
+                    local okR, tbl = pcall(require, d)
+                    if okR and type(tbl) == "table" and not (table and table.isfrozen and table.isfrozen(tbl)) then
+                        local bak = vehChassisBackup[tbl]
+                        local function setField(k, newVal)
+                            local cur = rawget(tbl, k)
+                            if type(cur) == "number" and cur > 0 then
+                                if not bak then bak = {}; vehChassisBackup[tbl] = bak end
+                                if bak[k] == nil then bak[k] = cur end
+                                pcall(function() tbl[k] = newVal end)
+                            end
+                        end
+                        if rawget(tbl, "MaxSpeed") ~= nil then
+                            setField("MaxSpeed", M.max(bak and bak.MaxSpeed or rawget(tbl, "MaxSpeed"), targetMph))
+                        end
+                        if rawget(tbl, "Horsepower") ~= nil then
+                            local baseHp = (bak and bak.Horsepower) or rawget(tbl, "Horsepower")
+                            local scale = M.clamp(targetMph / 65, 1.2, 6.0)
+                            setField("Horsepower", M.floor(baseHp * scale + 0.5))
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    function CharPhysics.stepVehicleSpeed()
+        if not (Config.Active and Config.VehicleSpeedEnabled) then
+            if lastPatchedSpeedVeh ~= nil then
+                CharPhysics.restoreVehicleSpeed()
+            end
+            return
+        end
+        local myVeh, mySeat = getLocalVehicleAndSeat()
+        if not (myVeh and myVeh.Parent and mySeat and mySeat:IsA("BasePart")) then
+            return
+        end
+        local vClass, isGunner = getLocalVehicleClass(myVeh, mySeat)
+        -- Ground vehicles & tanks ONLY (never interferes with Jets, Planes, Helis, Boats, or Submarines!)
+        if vClass ~= "Ground" or isGunner then
+            return
+        end
+
+        local mph = M.clamp(tonumber(Config.VehicleSpeedMPH) or 120, 10, 600)
+        local targetStuds = mph * 1.47
+
+        if mySeat:IsA("VehicleSeat") then
+            if not vehSeatBackup[mySeat] then
+                vehSeatBackup[mySeat] = {maxSpeed = mySeat.MaxSpeed, torque = mySeat.Torque}
+            end
+            if mySeat.MaxSpeed < targetStuds then
+                pcall(function() mySeat.MaxSpeed = targetStuds end)
+            end
+            local wantTorque = M.max(vehSeatBackup[mySeat].torque, 120)
+            if mySeat.Torque < wantTorque then
+                pcall(function() mySeat.Torque = wantTorque end)
+            end
+        end
+
+        if lastPatchedSpeedVeh ~= myVeh then
+            lastPatchedSpeedVeh = myVeh
+            pcall(applyChassisTuneSpeed, myVeh, mph, targetStuds)
+        end
+
+        -- Read live throttle (works on BOTH PC W/S AND Mobile thumbstick via VehicleSeat.ThrottleFloat!)
+        local throttle = 0
+        if mySeat:IsA("VehicleSeat") then
+            throttle = tonumber(mySeat.ThrottleFloat) or tonumber(mySeat.Throttle) or 0
+        end
+        if M.abs(throttle) < 0.05 and UIS:GetFocusedTextBox() == nil then
+            if UIS:IsKeyDown(Enum.KeyCode.W) then throttle = 1
+            elseif UIS:IsKeyDown(Enum.KeyCode.S) then throttle = -1 end
+        end
+        if M.abs(throttle) < 0.05 then
+            lastSpeedDtT = M.clock()
+            return
+        end
+
+        local now = M.clock()
+        local dt = M.clamp((lastSpeedDtT > 0) and (now - lastSpeedDtT) or (1 / 60), 0.004, 0.06)
+        lastSpeedDtT = now
+
+        local driveRoot = nil
+        pcall(function() driveRoot = mySeat.AssemblyRootPart end)
+        driveRoot = (driveRoot and driveRoot:IsA("BasePart") and not driveRoot.Anchored) and driveRoot or mySeat
+        if not (driveRoot and driveRoot.Parent) or driveRoot.Anchored then
+            return
+        end
+
+        local look = mySeat.CFrame.LookVector
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        if flatLook.Magnitude < 0.01 then return end
+        flatLook = flatLook.Unit
+
+        local sign = (throttle > 0) and 1 or -1
+        local dirVec = flatLook * sign
+        local maxSpeedNow = (sign > 0) and targetStuds or M.min(targetStuds * 0.55, 110)
+
+        local curVel = driveRoot.AssemblyLinearVelocity
+        local curHoriz = Vector3.new(curVel.X, 0, curVel.Z)
+        local curAlong = curHoriz:Dot(dirVec)
+
+        -- Smoothly accelerate toward target MPH (preserving Y velocity so vehicle hugs ground with ZERO flinging!)
+        if curAlong < maxSpeedNow then
+            local accelRate = M.clamp(maxSpeedNow * 1.45, 75, 420)
+            local nextAlong = M.min(maxSpeedNow, M.max(curAlong, 0) + accelRate * dt)
+            -- Gentle lateral grip damping so turning at high MPH stays smooth & planted
+            local lateral = curHoriz - dirVec * curAlong
+            local nextHoriz = dirVec * nextAlong + lateral * M.clamp(1 - dt * 5.5, 0.35, 0.92)
+            pcall(function()
+                driveRoot.AssemblyLinearVelocity = Vector3.new(nextHoriz.X, curVel.Y, nextHoriz.Z)
+            end)
+        end
+    end
 end
 
 ----------------------------------------------------------------
@@ -9686,6 +9887,7 @@ local function startPerfAndCharLoops()
         if Config.FlyEnabled or CharPhysics.flyLinVel or CharPhysics.bodyVel or CharPhysics.isNoclipping then CharPhysics.stepFly() end
         if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
+        if Config.VehicleSpeedEnabled then CharPhysics.stepVehicleSpeed() end
 
         if renderDt > 0 and renderDt < 0.5 then
             local instFPS, instMs = 1 / renderDt, renderDt * 1000
@@ -10304,47 +10506,75 @@ do
         return btnModel.PrimaryPart or btnModel:FindFirstChildWhichIsA("BasePart")
     end
 
-    -- Surgical Denylist: Blocks Invite Friends, Spin/Wheel, Gamepass/Robux, Tasks/Operations/Missions, Medals & Social ONLY!
-    -- Carefully avoids words that appear in real War Tycoon upgrades (e.g. Destroyer, Storage, Workshop, Ammo Crate).
-    local FORBIDDEN_BTN_FIELDS = {
+    -- Surgical Non-Cash Denylist:
+    --   Blocks ONLY Invite Friends, Spin/Prize Wheel, Gamepass/Robux, Tasks/Operations/Missions, Medals & Social pads!
+    --   Checked ONLY on explicit attributes/ValueBases and Button Name + GUI Text (NEVER random descendant part names like Wheel/Spin!).
+    local FORBIDDEN_BTN_ATTRS = {
         "Gamepass", "GamePass", "GamepassId", "GamePassId", "ProductId", "DevProduct", "Robux",
         "Mission", "Missions", "Operation", "Operations", "Task", "Tasks", "Quest", "Challenge",
-        "Medals", "Medal", "Daily", "Spin", "Spins", "Wheel", "LuckySpin", "DailySpin", "PrizeWheel",
-        "Invite", "Invites", "InviteFriends", "Friend", "Friends", "Referral", "Refer",
-        "Group", "GroupId", "Badge", "BadgeId", "Social", "Verify", "DailyReward", "Gift",
-        "Promo", "Code", "VIP", "Playtime", "Like", "Favorite",
+        "Medals", "Medal", "DailySpin", "LuckySpin", "PrizeWheel", "SpinWheel",
+        "Invite", "Invites", "InviteFriends", "FriendInvite", "Referral",
+        "GroupOnly", "GroupId", "BadgeId", "DailyReward", "PlaytimeReward",
     }
 
-    local FORBIDDEN_BTN_TEXT = {
-        "robux", "r$", "gamepass", "game pass", "devproduct", "buy with robux", "vip",
-        "mission", "operation", "task", "quest", "challenge", "complete ", "finish ",
-        "oil barrel", "medal", "medals", "daily reward", "daily spin",
-        "spin", "wheel", "lucky spin", "prize wheel", "roulette", "gacha",
-        "invite", "friend", "friends", "refer", "referral", "play with", "bring a",
-        "join group", "group member", "like the game", "favorite", "favourite",
+    local FORBIDDEN_BTN_PHRASES = {
+        "robux", "r$", "gamepass", "game pass", "devproduct", "buy with robux",
+        "operation:", "mission:", "task:", "quest:", "challenge:", "complete operation",
+        "complete mission", "complete task", "unlock via operation", "unlock by",
+        "medals", "medal", "daily reward", "daily spin", "lucky spin", "prize wheel",
+        "spin wheel", "spin the wheel", "free spin", "roulette", "gacha",
+        "invite friend", "invite friends", "invite 1", "invite 2", "invite 3", "invite 4", "invite 5",
+        "friends invited", "refer a friend", "referral", "play with friend", "bring a friend",
+        "join group", "group member", "like the game", "favorite the game", "favourite",
         "subscribe", "follow us", "discord", "youtube", "tiktok", "twitter",
-        "verify", "claim free", "badge", "promo", "redeem code", "starter pack",
-        "reset base", "rebirth now", "playtime", "play for", "login streak",
+        "verify", "claim free", "promo code", "redeem code", "starter pack",
+        "reset base", "rebirth now", "playtime", "login streak",
     }
 
-    local ALLOWED_ZERO_PRICE_KW = {
-        "dropper", "collector", "conveyor", "generator", "oil", "mine", "extractor",
-        "wall", "door", "gate", "floor", "stairs", "roof", "light", "pathway", "claim base",
+    local FORBIDDEN_BTN_WORDS = {
+        "gamepass", "robux", "vip", "mission", "operation", "quest", "challenge",
+        "medal", "medals", "spin", "spins", "invite", "invites", "friend", "friends",
+        "referral", "badge", "promo", "daily",
     }
 
-    -- Checks if War Tycoon's button Neon/Gradient/Head is visibly GREEN (meaning game says it is affordable/buyable right now!)
+    local function containsWholeWord(str, word)
+        return str:find("%f[%w]" .. word .. "%f[%W]") ~= nil
+    end
+
+    -- Checks ANY visible neon/glow/head/pad part inside the button for War Tycoon's GREEN affordable glow!
     local function isButtonVisiblyGreen(btnModel, pad)
-        local parts = {
-            btnModel:FindFirstChild("Neon"),
-            btnModel:FindFirstChild("Gradient"),
-            btnModel:FindFirstChild("Head"),
-            pad,
-        }
-        for _, p in ipairs(parts) do
-            if p and p:IsA("BasePart") then
+        local function isPartGreen(p)
+            if not (p and p:IsA("BasePart") and p.Transparency < 0.92) then return false end
+            local c = p.Color
+            local r, g, b = c.R, c.G, c.B
+            return g >= 0.40 and g >= (r * 1.22) and g >= (b * 1.18)
+        end
+        for _, pref in ipairs({"Neon", "Gradient", "Glow", "Ring", "Border", "Top", "Head", "Button"}) do
+            if isPartGreen(btnModel:FindFirstChild(pref)) then return true end
+        end
+        if isPartGreen(pad) then return true end
+        for _, d in ipairs(btnModel:GetDescendants()) do
+            if d:IsA("BasePart") and (d.Material == Enum.Material.Neon or d.Name:lower():find("neon", 1, true) or d.Name:lower():find("glow", 1, true)) then
+                if isPartGreen(d) then return true end
+            end
+        end
+        return false
+    end
+
+    -- Only checks the button's Neon/Gradient glow strip (NEVER decorative base parts) for Gamepass Blue or Operation/Spin Yellow!
+    -- NEVER rejects a button that is Green, Rebirth 1–10, or has an explicit '$' Cash price!
+    local function isDisallowedNeonGlow(btnModel)
+        for _, pref in ipairs({"Neon", "Gradient", "Glow"}) do
+            local p = btnModel:FindFirstChild(pref)
+            if p and p:IsA("BasePart") and p.Transparency < 0.92 then
                 local c = p.Color
                 local r, g, b = c.R, c.G, c.B
-                if g >= 0.42 and g >= (r * 1.25) and g >= (b * 1.20) then
+                -- Pure Gamepass Blue / Cyan (excludes Purple where r >= 0.40 and Green where g > b*1.15)
+                if b >= 0.62 and b > (r + 0.28) and r < 0.34 and g < 0.78 then
+                    return true
+                end
+                -- Pure Operation / Task / Spin Yellow-Gold-Orange (excludes Green where g > r*1.10)
+                if r >= 0.72 and g >= 0.46 and b <= 0.24 and r >= (g * 0.92) then
                     return true
                 end
             end
@@ -10352,37 +10582,15 @@ do
         return false
     end
 
-    -- Rejects ONLY unambiguous non-cash Neon colors (Blue/Cyan = Gamepass/Invite, Pure Yellow/Gold/Orange = Task/Operation/Spin/Medal).
-    -- NEVER blocks Green (lime/mint/emerald), Red (unaffordable cash), or Rebirth 1–10 buttons!
-    local function isDisallowedButtonColor(btnModel, pad)
-        if isButtonVisiblyGreen(btnModel, pad) then
-            return false
-        end
-        local candidates = {
-            btnModel:FindFirstChild("Neon"),
-            btnModel:FindFirstChild("Gradient"),
-            pad,
-        }
-        for _, p in ipairs(candidates) do
-            if p and p:IsA("BasePart") then
-                local c = p.Color
-                local r, g, b = c.R, c.G, c.B
-                -- Pure Blue / Cyan (Gamepass / Robux / Invite Friends) — excludes Purple (r >= 0.42)
-                if b >= 0.58 and b > (r + 0.25) and r < 0.36 and g < 0.80 then
-                    return true
-                end
-                -- Pure Yellow / Gold / Orange (Operation / Task / Mission / Spin / Medal) — excludes Green (g > r*1.15)
-                if r >= 0.65 and g >= 0.42 and b <= 0.30 and r >= (g * 0.90) then
-                    return true
-                end
-            end
-        end
-        return false
-    end
-
-    -- Detects exact Rebirth tier (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) on any Rebirth-locked base button!
+    -- Detects exact Rebirth tier (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) from attributes, ValueBases (number OR string!), name & GUI text!
     local function detectRebirthTier(btnModel, textParts)
         local reqReb = 0
+        local function acceptTier(n)
+            n = tonumber(n)
+            if n and n >= 1 and n <= 10 and n > reqReb then
+                reqReb = M.floor(n)
+            end
+        end
         local function checkAttrOrChild(inst)
             for _, rk in ipairs({
                 "Rebirth", "Rebirths", "RequiredRebirth", "RebirthReq",
@@ -10390,18 +10598,24 @@ do
                 "RebirthRequirement", "ReqRebirth", "RebirthLevel"
             }) do
                 local av = inst:GetAttribute(rk)
-                if type(av) == "number" and av >= 1 and av <= 10 and av > reqReb then
-                    reqReb = M.floor(av)
+                if type(av) == "number" then
+                    acceptTier(av)
+                elseif type(av) == "string" then
+                    acceptTier(av:match("(%d+)"))
                 end
                 local cv = inst:FindFirstChild(rk)
-                if cv and cv:IsA("ValueBase") and type(cv.Value) == "number" and cv.Value >= 1 and cv.Value <= 10 and cv.Value > reqReb then
-                    reqReb = M.floor(cv.Value)
+                if cv and cv:IsA("ValueBase") then
+                    if type(cv.Value) == "number" then
+                        acceptTier(cv.Value)
+                    elseif type(cv.Value) == "string" then
+                        acceptTier(cv.Value:match("(%d+)"))
+                    end
                 end
             end
         end
         checkAttrOrChild(btnModel)
         for _, ch in ipairs(btnModel:GetChildren()) do
-            if ch:IsA("Folder") or ch:IsA("Configuration") then
+            if ch:IsA("Folder") or ch:IsA("Configuration") or ch:IsA("BasePart") then
                 checkAttrOrChild(ch)
             end
         end
@@ -10416,82 +10630,79 @@ do
                     or tonumber(tl:match("rebirths?%s+%a+%s*[:%-#]?%s*(%d+)"))
                     or tonumber(tl:match("requires?%s*(%d+)%s*%+?%s*rebirth"))
                     or tonumber(tl:match("(%d+)[a-z]*%s+rebirth"))
-                if n and n >= 1 and n <= 10 and n > reqReb then
-                    reqReb = M.floor(n)
-                end
+                acceptTier(n)
             end
         end
         return reqReb
     end
 
-    -- STRICT Cash & Rebirth (1..10) Upgrade Filter
-    --   • Blocks 100% of Invite Friends, Spin/Wheel, Gamepass/Robux, Tasks/Operations/Missions, Medals & Social pads
-    --   • Allows EVERY Cash upgrade + EVERY Rebirth 1..10 upgrade
-    --   • Marks `isGreen = true` when the button itself is visibly Green so it is ALWAYS bought (zero left behind!)
+    -- STRICT Cash & Rebirth (1..10) Upgrade Filter (ZERO Missed Real Upgrades!)
     local function extractCashOrRebirthButton(btnModel, playerRebirths)
         local pad = findButtonTouchPad(btnModel)
         if not (pad and pad.Parent) then return nil end
-        if pad.Position.Y < -300 then return nil end
+        if pad.Position.Y < -500 then return nil end
 
         local hasVisibleGui = false
+        local hasVisiblePart = false
         local textParts = {}
-        local descNames = {}
         for _, d in ipairs(btnModel:GetDescendants()) do
-            descNames[#descNames + 1] = d.Name
-            if (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then
+            if d:IsA("BasePart") and d.Transparency < 0.92 then
+                hasVisiblePart = true
+            elseif (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then
                 hasVisibleGui = true
             elseif (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text and d.Text ~= "" then
                 textParts[#textParts + 1] = stripRichText(d.Text)
             end
         end
-        -- Skip completely hidden/inactive tech-tree pads (invisible pad AND no enabled GUI)
-        if pad.Transparency >= 0.98 and not hasVisibleGui then
-            local neon = btnModel:FindFirstChild("Neon")
-            if not (neon and neon:IsA("BasePart") and neon.Transparency < 0.95) then
-                return nil
-            end
+        if btnModel:IsA("BasePart") and btnModel.Transparency < 0.92 then
+            hasVisiblePart = true
+        end
+        -- Skip completely hidden/unspawned tech-tree buttons (not active yet!)
+        if not hasVisiblePart and not hasVisibleGui then
+            return nil
         end
 
-        -- 1. Reject by forbidden attributes / ValueBases / children (Invite, Spin, Gamepass, Operation, Task, Mission, Medals, etc.)
-        local function hasForbiddenAttrOrChild(inst)
-            for _, badField in ipairs(FORBIDDEN_BTN_FIELDS) do
+        -- 1. Reject by explicit forbidden attributes / ValueBases (ONLY ValueBases/attributes — never decorative parts!)
+        local function hasForbiddenAttrOrVal(inst)
+            for _, badField in ipairs(FORBIDDEN_BTN_ATTRS) do
                 local av = inst:GetAttribute(badField)
                 if av ~= nil and av ~= false and av ~= 0 and av ~= "" then
                     return true
                 end
                 local cv = inst:FindFirstChild(badField)
-                if cv then
-                    if cv:IsA("ValueBase") then
-                        local val = cv.Value
-                        if val ~= nil and val ~= false and val ~= 0 and val ~= "" then
-                            return true
-                        end
-                    else
+                if cv and cv:IsA("ValueBase") then
+                    local val = cv.Value
+                    if val ~= nil and val ~= false and val ~= 0 and val ~= "" then
                         return true
                     end
                 end
             end
             return false
         end
-        if hasForbiddenAttrOrChild(btnModel) then
+        if hasForbiddenAttrOrVal(btnModel) then
             return nil
         end
         for _, ch in ipairs(btnModel:GetChildren()) do
-            if ch:IsA("Folder") or ch:IsA("Configuration") or ch:IsA("BasePart") then
-                if hasForbiddenAttrOrChild(ch) then
+            if ch:IsA("Folder") or ch:IsA("Configuration") then
+                if hasForbiddenAttrOrVal(ch) then
                     return nil
                 end
             end
         end
 
-        -- 2. Reject by button name, descendant names, or label text (Invite Friends, Spin, Wheel, Gamepass, Robux, Task, Operation, "0/3", etc.)
+        -- 2. Reject Invite Friends, Spin/Wheel, Gamepass/Robux, Tasks/Operations/Missions, Medals using ONLY button Name + GUI Text!
         local bnLow = btnModel.Name:lower():gsub("^%s+", ""):gsub("%s+$", "")
         if bnLow == "rebirth" or bnLow == "rebirthbutton" or bnLow == "rebirthpad" then
             return nil
         end
-        local combinedLower = (btnModel.Name .. " " .. table.concat(textParts, " ") .. " " .. table.concat(descNames, " ")):lower()
-        for _, kw in ipairs(FORBIDDEN_BTN_TEXT) do
-            if combinedLower:find(kw, 1, true) then
+        local labelText = (btnModel.Name .. " " .. table.concat(textParts, " ")):lower()
+        for _, phrase in ipairs(FORBIDDEN_BTN_PHRASES) do
+            if labelText:find(phrase, 1, true) then
+                return nil
+            end
+        end
+        for _, word in ipairs(FORBIDDEN_BTN_WORDS) do
+            if containsWholeWord(labelText, word) then
                 return nil
             end
         end
@@ -10502,29 +10713,37 @@ do
             end
         end
 
-        -- 3. Detect Rebirth Tier (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) BEFORE color check so Rebirth buttons are never rejected by color!
+        -- 3. Detect Rebirth Tier (1..10) & Green affordable glow
         local reqRebirth = detectRebirthTier(btnModel, textParts)
         local isRebirthBtn = (reqRebirth >= 1 and reqRebirth <= 10)
         local isGreen = isButtonVisiblyGreen(btnModel, pad)
 
-        -- 4. Reject non-cash Neon/Pad colors (unless this is a confirmed Rebirth 1..10 button or visibly Green!)
-        if not isRebirthBtn and isDisallowedButtonColor(btnModel, pad) then
-            return nil
+        -- 4. Extract Cash Price (checks btnModel, child Folders/Configs/Parts, attributes, ValueBases AND GUI text!)
+        local price = nil
+        local hasExplicitCash = false
+        local function readPriceFrom(inst)
+            for _, pk in ipairs({"Price", "Cost", "Cash", "Money", "Amount", "CashCost", "BuyCost"}) do
+                local av = inst:GetAttribute(pk)
+                if av ~= nil then
+                    local p = parseCurrencyNumber(av)
+                    if p ~= nil then return p, true end
+                end
+                local cv = inst:FindFirstChild(pk)
+                if cv and cv:IsA("ValueBase") then
+                    local p = parseCurrencyNumber(cv.Value)
+                    if p ~= nil then return p, true end
+                end
+            end
+            return nil, false
         end
 
-        -- 5. Extract Cash Price
-        local price = nil
-        local hasDollarSign = false
-        for _, pk in ipairs({"Price", "Cost", "Cash", "Money", "Amount"}) do
-            local av = btnModel:GetAttribute(pk)
-            if av ~= nil then
-                price = parseCurrencyNumber(av)
-                if price ~= nil then break end
-            end
-            local cv = btnModel:FindFirstChild(pk)
-            if cv and cv:IsA("ValueBase") then
-                price = parseCurrencyNumber(cv.Value)
-                if price ~= nil then break end
+        price, hasExplicitCash = readPriceFrom(btnModel)
+        if price == nil then
+            for _, ch in ipairs(btnModel:GetChildren()) do
+                if ch:IsA("Folder") or ch:IsA("Configuration") or ch:IsA("BasePart") then
+                    price, hasExplicitCash = readPriceFrom(ch)
+                    if price ~= nil then break end
+                end
             end
         end
         if price == nil then
@@ -10534,7 +10753,7 @@ do
                     if mPrice then
                         price = parseCurrencyNumber(mPrice)
                         if price ~= nil then
-                            hasDollarSign = true
+                            hasExplicitCash = true
                             break
                         end
                     end
@@ -10542,7 +10761,12 @@ do
             end
         end
 
-        -- Rebirth 1..10 buttons (e.g. free rebirth-unlocked pads) or visibly GREEN cash buttons without parsed text price default to $0
+        -- 5. Color safety guard ONLY when button has NO explicit Cash price, is NOT Rebirth 1..10, and is NOT Green!
+        --    (Guarantees real Cash/Rebirth/Green upgrades are NEVER falsely dropped by color!)
+        if not isGreen and not isRebirthBtn and not hasExplicitCash and isDisallowedNeonGlow(btnModel) then
+            return nil
+        end
+
         if price == nil then
             if isRebirthBtn or isGreen then
                 price = 0
@@ -10554,21 +10778,6 @@ do
             return nil
         end
 
-        -- Guard $0 buttons (non-Rebirth, non-Green, no '$' sign) so random decorative pads are never touched
-        if price == 0 and not hasDollarSign and not isRebirthBtn and not isGreen then
-            local allowedStarter = false
-            for _, okKw in ipairs(ALLOWED_ZERO_PRICE_KW) do
-                if combinedLower:find(okKw, 1, true) then
-                    allowedStarter = true
-                    break
-                end
-            end
-            if not allowedStarter then
-                return nil
-            end
-        end
-
-        -- At 10+ Rebirths, all Rebirth 1..10 upgrades are unlocked automatically
         local effectiveReqRebirth = (playerRebirths >= 10) and 0 or reqRebirth
 
         return {
@@ -10588,32 +10797,45 @@ do
         local cur = btnModel.Parent
         local inUnpurch = false
         while cur and cur ~= workspace do
-            if cur.Name == "UnpurchasedButtons" or cur.Name == "Buttons" then
+            local nl = cur.Name:lower()
+            if nl == "unpurchasedbuttons" or nl == "buttons" or nl:find("unpurchased", 1, true) then
                 inUnpurch = true
                 break
             end
             cur = cur.Parent
         end
         if not inUnpurch then return false end
-        if pad and pad.Parent and pad.Transparency >= 0.98 then
-            local anyVis = false
-            local neon = btnModel:FindFirstChild("Neon")
-            if neon and neon:IsA("BasePart") and neon.Transparency < 0.95 then
-                anyVis = true
-            end
-            if not anyVis then
-                for _, d in ipairs(btnModel:GetDescendants()) do
-                    if (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then
-                        anyVis = true; break
-                    end
-                end
-            end
-            if not anyVis then return false end
+        if btnModel:IsA("BasePart") and btnModel.Transparency < 0.92 then return true end
+        for _, d in ipairs(btnModel:GetDescendants()) do
+            if d:IsA("BasePart") and d.Transparency < 0.92 then return true end
+            if (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then return true end
         end
-        return true
+        return false
     end
 
-    -- Scans ALL eligible Cash & Rebirth (1..10) buttons:
+    -- Recursively collects ALL button containers inside the player's Tycoon (Main Base, Floors, Bunker, Oil Rig, etc.)
+    local function collectAllButtonFolders(tycoon)
+        local folders, seen = {}, {}
+        local function addF(f)
+            if f and f.Parent and not seen[f] then
+                seen[f] = true
+                folders[#folders + 1] = f
+            end
+        end
+        addF(tycoon:FindFirstChild("UnpurchasedButtons"))
+        addF(tycoon:FindFirstChild("Buttons"))
+        for _, d in ipairs(tycoon:GetDescendants()) do
+            if d:IsA("Folder") or d:IsA("Model") then
+                local nl = d.Name:lower()
+                if nl == "unpurchasedbuttons" or nl == "buttons" then
+                    addF(d)
+                end
+            end
+        end
+        return folders
+    end
+
+    -- Scans ALL eligible Cash & Rebirth (1..10) buttons across ALL tycoon button folders (any nesting depth!):
     --   Marks a button buyable if (cash >= price) OR (button is visibly GREEN)!
     function FarmModule.scanUpgradeButtons(tycoon, cash, rebirths)
         if not (tycoon and tycoon.Parent) then
@@ -10622,8 +10844,8 @@ do
             FarmModule.cachedNextPrice = nil
             return {}, 0, nil
         end
-        local btnFolder = tycoon:FindFirstChild("UnpurchasedButtons") or tycoon:FindFirstChild("Buttons")
-        if not btnFolder then
+        local btnFolders = collectAllButtonFolders(tycoon)
+        if #btnFolders == 0 then
             FarmModule.cachedAvail = 0
             FarmModule.cachedRemaining = 0
             FarmModule.cachedNextPrice = nil
@@ -10633,39 +10855,39 @@ do
         local skipRebirthCheck = (rebirths >= 10)
         local now = M.clock()
         local buyable = {}
+        local seenBtns = {}
         local totalEligible = 0
         local cheapestNext = nil
 
-        local function inspectCandidate(child)
-            if not (child:IsA("Model") or child:IsA("BasePart")) then return end
-            local info = extractCashOrRebirthButton(child, rebirths)
-            if info and (skipRebirthCheck or info.reqRebirth <= rebirths) then
-                totalEligible += 1
-                local failRec = failedButtons[child]
-                if not (failRec and now < failRec.retryAfter) then
-                    -- Upgrade if cash is enough OR button is visibly GREEN!
-                    if info.price <= cash or info.isGreen then
-                        buyable[#buyable + 1] = info
-                    else
-                        if cheapestNext == nil or info.price < cheapestNext then
-                            cheapestNext = info.price
+        local function walkContainer(container, depth)
+            if depth > 4 then return end
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Folder") then
+                    walkContainer(child, depth + 1)
+                elseif (child:IsA("Model") or child:IsA("BasePart")) and not seenBtns[child] then
+                    seenBtns[child] = true
+                    local info = extractCashOrRebirthButton(child, rebirths)
+                    if info and (skipRebirthCheck or info.reqRebirth <= rebirths) then
+                        totalEligible += 1
+                        local failRec = failedButtons[child]
+                        if not (failRec and now < failRec.retryAfter) then
+                            if info.price <= cash or info.isGreen then
+                                buyable[#buyable + 1] = info
+                            else
+                                if cheapestNext == nil or info.price < cheapestNext then
+                                    cheapestNext = info.price
+                                end
+                            end
                         end
                     end
                 end
             end
         end
 
-        for _, child in ipairs(btnFolder:GetChildren()) do
-            if child:IsA("Folder") then
-                for _, sub in ipairs(child:GetChildren()) do
-                    inspectCandidate(sub)
-                end
-            else
-                inspectCandidate(child)
-            end
+        for _, f in ipairs(btnFolders) do
+            walkContainer(f, 0)
         end
 
-        -- Prioritize GREEN buttons & cheapest cash/rebirth buttons first so every single one gets bought cleanly
         table.sort(buyable, function(a, b)
             if a.isGreen ~= b.isGreen then return a.isGreen end
             if a.price ~= b.price then return a.price < b.price end
@@ -11109,6 +11331,7 @@ local function resetAllFeaturesToNormal()
     pcall(GunMods.restoreAll)
     pcall(Visuals.restoreHiddenNames)
     pcall(CharPhysics.destroyFly)
+    pcall(CharPhysics.restoreVehicleSpeed)
     pcall(CharPhysics.setWalkOnWater, false)
     pcall(CharPhysics.applyWalkSpeed)
     pcall(Perf.setPerfOverlay, false)
@@ -12159,8 +12382,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 3,
-            "🔥 Vehicle & C-RAM Fire Rate (MGs / Explosive MGs / C-RAM)",
-            "100% real-damage boost · Skips ONLY single-shot tank cannons (100mm/120mm+)",
+            "🔥 Vehicle & C-RAM Fire Rate (BMPT / Stryker / MGs / C-RAM)",
+            "Boosts autocannons & MGs up to 600 RPM (CRAM 1200) · Skips 100mm/120mm+ cannons",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -12171,8 +12394,8 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
         addInputCard(
             G, 4,
-            "⚡ Fire Rate Value (0 - inf)",
-            "Auto-calibrated for 100% real damage on MGs, Explosive MGs & C-RAM",
+            "⚡ Fire Rate Value (Set 600+ or 2400 / inf for Max Real-Damage Speed)",
+            "Values >= 600 boost Stryker (250->600), BMPT (325->600) & CRAM (1000->1200) w/ 100% dmg",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -12374,6 +12597,10 @@ local function buildPlainHubUI(onRefresh, onKill)
             if Config.WalkSpeedEnabled then CharPhysics.applyWalkSpeed() end
         end)
         createPerfToggle(P, "Misc", "Walk on Water (Terrain & Ocean Surface)", "WalkOnWater", CharPhysics.setWalkOnWater)
+        createPerfToggle(P, "Misc", "🚗 Ground Vehicle Speed (MPH · All Tanks & Cars)", "VehicleSpeedEnabled", function(on)
+            if not on then CharPhysics.restoreVehicleSpeed() end
+        end, "Boosts any War Tycoon ground vehicle / tank to your target MPH smoothly")
+        createPerfNumberInput(P, "🏎️ Ground Vehicle Speed (MPH · 10 to 600 | Default: 120)", "VehicleSpeedMPH", 10, 600, false)
     end
 
     -- Settings Tab (UI Lifecycle Controls: Integrated Refresh + Rescan Restart, Kill Switch)
