@@ -19,7 +19,7 @@ end
 -- No network request or upload is performed.
 ----------------------------------------------------------------
 local YUI_AVATAR_FILE = "yui_avatar.jpg"
-local YUI_AVATAR_BASE64 = [[/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAQDAwQDAwQEAwQFBAQFBgoHBgYGBg0JCggKDw0QEA8NDw4RExgUERIXEg4PFRwVFxkZGxsbEBQdHx0aHxgaGxr/2wBDAQQFBQYFBgwHBwwaEQ8RGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhr/wAARCACAAIADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4BoopQM00AoFOpAK09E8P6j4hvorLR7SW8upThI4lyT/9b3rSEJVJKMVdstRcnaK1Mwn0oWNnOEUsfQDNe6aJ8AYNK0STxD8WfEll4O0qOcwx28n768umUZIhhU5Ycj5un1rivGeo+D5bmytvBmn6lp2mWxP2ie9ul8+8BIwdiqQnQ469eeldM8M6SftXZrp1KlT5NJaM47RdHl13UodPtZ7aC4nJWI3MwiQtjhS7cAnoMkDPeuw8F/DC81Tx/omgeMY7jw/p1zrcGlX13PC2IJHwfLyAfnZfu9uQemTXIXBtJ5WXTLKUr6Elz/n8BXqvgP4seKPDd1pc/hzRNHudbtgFa41IRuZ3XKxOVZl/eIpID5yO2KzjGlKDu7Nfj5ev9eqSi4vXU5z4gfDG40T4h+IdA8HR3Wu6ZZa5JpVpcxQsS8oJIgOQMyKAQccEqSOK4rV9Kl0W+lsbuSF7mE7ZlhlEgjfupYcEjocEjPevW/Gfxc8S61Lft4h0fRP7caE+Xc6cyb7ZiAskzBWbdKyDBYtuHU14/E1owxOJUP8AeXDf4Vk1HoyCAxMACQQD0460zFdXZ3kws0tbO+t7u3Qk/ZrtAV/DIyv6fWmzaRp96rhWOi6gql/s902YZR6xy9unRsg/3q6Pq8Jpezlr2en3PZ/g/I19mpL3XqctRTnXaabXG1YxCkpaSkAtOFNrX8O+H7vxJqK2tmjFVG+aQDiNPU/yHvVRTeiGS+G/DGp+J7mSLSLUz+Uu+ViwRUHux4Fe46n480D4U6Mmh+A7dZNZliX7dey4Z9+MkMR0APRR9TXmCxJ4KvWe9ea0muJmSJEG5oIAdpl2kgFiOma5jV9Tl1a63xwGK1iysMa5fapOclurMTyWPUnsMAfQ4XG08vw7dJfvX1etl5K2j9b+nbvo4hYen+7XvPr29DqDoHjv4h3ovY9L1jV5JBhLg277AvYKxAVV+hAqPSvBum2GtrZ+MruXzVkCNZabJHLKzdw02THGB3Pzkf3aoeKr++uH06ea6nkt7iwgZEaRii7F8tgBnAwYzUOng2mjX2osdrMBa2/++4+Yj6Jn/voVwy5J1W5Xk922/n+PqYS5XJ31ZL4q1qDU9UuY9As10nRYjss7OJydsY6M7Hl3bqzHucDAAA51kESFjgk8AVoTWjQIszMP3gBVMc7SPvfTIIHrVMoZ7lIlxx6+tcM7tmD1GWiSpKjxZV1O4MDjHvXQxf8ACP6pCV1Xz9Lv1P8Ax8WsIeKZfUx5G1h/s8Edgeuj4dtNPjstUj1y7jto5AgQlN7mQZI2j1we1Y97oc8TQqscpWcM8BaMqxx1+XrnI6VUY8qva40jIv8AT2sZN0U8dzAT8k0RP4ZB5U+xrrfAXxO1PwRrlpqUCWt29vuXZeWyzxyIw2ukinqrLkEjDc9e1Zek2v2mCeG6VraRY3aNpEIBUcspz1Hf2IzXNyIUYgjGD09KudOVGMakdn+hTi4pSXU+gfGngvwV8UNFufFXwajXR9ctI/O13wgZN4jB5M9i3/LSLnmP7y+g4FfP7RsoJx8oOM1a0jVbvRNRgvtMuJLW6hbdHLEcMp/r6EdxXT6jYya3e2moWVjGLueT/SrJ2Eas55LKCRhWH5Go5Y1INrddP8ibJo4uitjW/D13o0gkmt5Y7SV2WGR8EEqfmXcOCyk4OP61j1ztNbkBXvfwP1e10fTfEtprNtbW1jY6a2o3k4TM8shZBEhY9FVS2FHVpOc8Y8HhCmVd/wB0HLfQda6PRtXuILDV94SRL54jKHbCyFWJRD6ru+Yj/pmBWlOXLJMCbULbUvGOq3WrXjw2UVxISrTuQqqOiqACxAHfFVrzw/c2ERFjqMF6m7LLA7oen91guePSqN5cu4lMiW7NkJvVskjqTnPtUGWklbCx5KjHPcD61qnHtr3NPdtsdRbWw17wY0a83+jXO5F7yQTEAgepEgH/AH2al8m1huLbS5D5Fxp5KyPIqyIX6uQpIBYHgZODtH47nh+Y+C/Cra89tHLrOrnyNK3ruWCONwZLgju24BE9wx7CuFufMuZJ57qQksxeaRjkkk5/MmvTr8tOlC699pX9Onztb7r9TonaMVfcuX2sK+mrA0SGQszPcEkyXB3ZBckkcAAADAAz1JrHtY5IR9qmikYPny/kOGbvz04pbeyutXkkNqqlYl3HdIqBVyBnkj1FexfCXWbTQfEWm6D4msv7Y8MeIV+y3EAOS0hO1ZowRlCjEYPBOD2bB4qNH20lzaLozKEOd66HKfD6103VJ5ItRiikvy3mQM/XGOVA/I16iuhpcXi3dypaSJdsRY5xzkn6k4/L3ryLw8mmXPitreZjaxOzLbyBv9W+fkyfTIwfXNe6wzQ21ojXMqxDb82+QYBHUDPatKatePYOZpcp598R9NZrWyu0EgNlJlmABUK2AeD16D868r8Q2kUF6TDEIiFHmQgnAI4JU/3Tw3qM96941/XdEXTZzfyiW1IKsQvDH0X1P0ryrxpZ2J+w6vBdZtrqOARQqmW+SPEilumQcDnsQea66tJSwspdU19z6/kvma8t6TfVWOIF2I1H2aLyZM58wNk49B6fWpdMuEjvA92vnRsT5obksp+9+Pf8KvadoKXds1zdXEdrGT+7VnAaQfNnbn0K4+pHvhLvT7O0nb7JLLL5bfK++Pa2O/XOK8pQnBqb/r5HOk1ZkWsW8ulzS6c8hlt1YSwHORhhwR9RjP0rJrpfOXU7Q2pj+eOEpESQx+U7lGR6DK/jXNGrxUIKXPT+F7eXl8h1Ek7x2LFnby3dxHBbf6yZljUepY4rYu9OksV+yzvAvkzMH3S4yygDOBzjO7H41Fotrq9rZ3PiPRwVh0i4gEswAPlvJv8ALOD1GYyPy9a6TxTqGo29hod3rOg6ajajbS3EM89vie6QzP8AvmAI+UkkKcDIX0xSh7D2Ot+e/wArf53EuTl13Obk0aJdMlu11LTWMbJi1WZzM+70Xbjjvz+daXhLQE1nVFF46WthCvmXVw7YEcY6/iegHrWPbxQTjBeKN8c+YCM/Q9KvXFsTataLcRhjIHCI4KucY5wcZ9Px9a6MNGMJqpKPMl0vv5F00k+Zq57f4j8ZaBe6Jb6f4at7f+0XiSxtHYBjDEOMgfwnk/nk14l4wNlZ3MWmaRdJe29uuZbhPuzSn7xHqB0FZQS4sXY4MblWQgjHBGD+hqFIkfhgwHtzXZmOaTzDScFF7adF/wAHr6JG1fEyr/ErEun3YtJFYlkKsGSROqN9O/uK6fRPFg8O6hJrsEzalrMUbraO8exLaRwR52P4nXJIGMbsMScYNHSvCMutIFs9Ss7d2+4l5J5AY+gY8fmaoa1oV74dc2ur2ctrcMRsZwCjjuVYZDDpyCa4lCtSp87j7vf/AIbS/qZqNSMOa2ncj06N3m89QGKjeyseqgjI/I16hfaUml2pvpXMlsiM5JB3LjqpB6HtXl+n3hgiKrGhdsoHyQQGBB9j19K7fxR4lF14KtUjb9/esFmU9V2/eP4lR+tY0pKKbZnF2OJvdWutZuvPu3ysfKRg/Ki+gH+c110jQ2OmSaHqUSmG+0yG9glPBguFLEOPYx7lI7gg9QK4e1cROJcZVQM+/Iz+ma9A13wlqF3pltr1qyz6bDZiJ3DAtGQuET33BlA/H0ruw1GpWoVKkVdq1/R9TelCU4Skldr8jj1ujDDBG0MUpS3kidJRkDMhOfqOx7GqNxaQmRmglihj7I8pZh+O0fyqz5EuSdrsdu35VJye/Q1HK4TIazRv9pw4J/8AHq4ZRbXvGLV9zqPhZ4et/EfjSx0e5ujELpX8uSHB/eKpdFOexKYPsa4u6RVkIVShBIZc5wQa7DwNNq2mNf8AiDw/p8UsmiCK5kuApdrUbiok2Z5XcQrEggbh0zXO6npOoQadYaxfRBLXVmma2cf8tCj4c49Nxx+Bqqk4fV4wW93+hUpR9kkt7v8AQ9E+Fl02naDruna3ZyPonim3aKCRU3+dPakSGJfR8OCPqvrS/HmLVpPG1kPEDRnVX0q3Mllb4aOwRgxitlI6lU2lj3Zmxxitr4N+KLe08D6voviLTw+jjV4L6y1QpuWwvwpChiOUDhQMnAO1h9H/ABJW08M6J4fuLi3XVvFWqaW91rN+8jb7e4knJH3eBiPMYz0CnGKmEVKCTen9f0jBK71PHG027UB2tJ1UgYYxMB+eKGtpISgkGNwyOe1eufCKx+GnjTV7Tw3440/V9N1G8by7O/s9ZxFJJ2jeN4ztLdFIbGcAjnNXP2kfhJZ/BrxdpCeG7S+k8L6lZLPY3l7dCdp5BxKjYRQhRiBtweCDnnAiPKtWUmrnOav4HurbwTo1/fMvnXTNL5ssqosMOAEU55JPLd8DArgLy5sbRxDp7NdhfvSsCqufYdcV6x8Ifg1rnxi1qPWfEU8lv4PtXL6jql3P5K+Wv30hJ43Ad/uL39Dj/F5fhNo97JpXwig1vVTC22bWdQvlMTkHlYYljUlf9tjz2GOT243EUqrvShyqyV27t2/z67+tjWrUjN+6rHmk+qXk+MyGNB0VBgCrdn4h1O1t2g80XNixy9tMnmQk+u08A+4wfes6MiYbcZckBRXoPjn4dRfD/RNCvZfFWi6lrOqRebLpWlzi6NnH286VSY9x6bQSevpk+fCU07pmUW07pnDTCEvE9vEYA752b9wH0PXH1/M1Yurs3CjIARch1XoM87h75r1Pwl4C8J3ngaTxR4vn1ayEME0vk2kkQ85VbagTch2lnO3nPTNeQtKk1zMtnC0aSSfuY929hzwM9z26c1118PPDqLn9pXXp3NJwcLN9S1bwqLGXdgsWVIgP4iTkn8hXo3ws1bUJtVh0i0lg2XumXMbQXSCSCVkDOiup65K7M9fmrR+LXwt0z4R+D/Ddlql+L/xtrLNdXUcTkQaZbKABCB1eRmPLHgeXgDqT5fp2qf2ZJ9pjzHIqhYgDggD39zya6cNX+rVUnpbR997/APANac3Smr6FzWb/AEu8uHmsLN9KhlGTDC5fyW7j5j8y59wfXPfAhP8Ap0AkcPH5q5YngjPvXf8Aw+8I6Z4s1bUNS8QXZt9D05xLcpGdrTBix2h+iDCnJ6+gycjm9YS78Xa5qF/pWli1tZHJtrS2iISCEcIgHoFAyTknqSSSaxq0a8+Woo35m7W6230XS/8AwDOUZys7bnY/BC41EeKNZbw95c16+lTt/Z0pAj1CDcDLbk9mKZK+6gHgmj4t37alpXh/T9Jtj/YfhW0jsDcbNoFxPmUxt6vhST7hs1D8M9GuZBrlxo0/2LxHpdpHe2Eu7DB0Lb1+jKdmOhyM1vfGzxNZ3nhbQNG8L2e3Q0vrq9uNRC7V1G+fb5jLnlwgO3d05wOlc84SjT94xaa3OG+GHjK+8J63Nb2tvb39lq8P2O9srlgI50PQZb5QwPQnjnHevRdZubK50Dxss9vdwz6m2n21vFfKUks3jcYQg9iSTkZBBPJwa8D6V6zoeu6v4/0uTT72Wxvbi1RDsf8Acz7EI2yK2CrkHrnBOTnOc0sPJP3ZfIcbPc8yvIbjTbySGQPBcW8hU4OCjqcdfUEV9hn4gXvxP+B2l33xStNPudEsLnzA0yFJp5oBhpoypBIcEhxwCdw44rxk/DXVPij4/wBP0bwzbn+17wL9rLLiONAPmuWPQIF6n1AHU16H8dvGXgbwZ4Xi+HngR7TxFeWttHaS6ggWSC3VeWCt0eRmySRkKT1J6bug6MpN7L+kVKDWpjaT8Wr74qeK9K0e80t4fh9pGJp9EsItq3SJxGkoUgbSxX5AdoGep5rzH4l6lJ8QviPeHw1o/wBisTLHp+l6fbWwjWONMIihVGAScsfdjVH4bfEXWvhprM2o+HzYzNcRGGa3vF3xSrnIyMg5B5BBH869msP2zPiLpCyJYeG/DUM7ceYdJkZlPqMyY965nacLvczsez2tu48Q/DPwFY6HdSW/gmwGr6sz26eZNIEMUAc55XeZXIY8gDjFfHnxR8Uz/FL4o6tqOl26Bb+8FvYQRIqARLiOMADAGQAT7k1q6r8cPiMNP1+LUNSvbW+8VzLPq2pMhiub2JFKJCHwNsK/MNiYHODwMVX+DXiDQPA2vyeK/FekXOuvY28h0vTYz5Uc9wwKiSSQ8KiAk8BiW28cE0nOMmo7IatfU7HUvE3hyy06w0nxraXS2MdtHHbWMAYx7I/lEjMGVnYsCcn5c5wO9W9D1b4U3U8H/CK+Er2XVrR1uVuH80BCrDb8plIPzY6ivJPH3iDWPHWvXfiLVNPis0kCqkNqhENvEBhVHJOPcnkknvV/wf4xfw14b1Ky8O6Y93r9++Zrsxlxa26jA2KOrEsxLHgfLwT09+nmlGeJj7SCdOPVxTlZbK/6bL0R3wxEHU95Ll9Ls9YvPipJb2/i/Xktrq4vb5BZWEsiK6xJGrIG78mWSRsj0Fee/BDT57TxnBrd1Z3EtrpkbycR/KXZSq5zwQMliP8AZp/gX4l+JvD9lBoth4fh1lt+y3E9tK0oLHhAUIyMngH1rW8afHPxfqOlXPhydNB0uAkxXP8AZ4zKy9Gj8wu2AeQduM+uK2qYjB1ZU8TNtuOrjy2vJtt632v5bGrlRly1JNtrpbrvvc2NZ+J0mmaff67baZ5mp61qJuIVnixF5IAWP5VIPESL+LE/Xsvhl+0f4ltLTUr7WdMtbextYvle2tiucAlg29iCMYH1avM9M+POswNEh0jw00aKqIjCSNVAGB0fsKq6h478Q/EfUItHvYLeztMGSWCwiYeaAQVDliSVzjjIHrXVLH4ePK41HJJWUeVJN23bv/M7vTyNliKdPWM29NraP117kXh+8W71KHxBJFPvvZrlHsLCMnzFf/lmFB+6DnOSAABzXKfEfxjeeL9dVruKC1ttPhFnZ2tuwMUEa9hjgkkkkjj04roPEepah4C0uPRbY2NldzRnzI42M06RtyS7cKjH0GSPUcV5dXzeKr86Ub3b1fqeVUnzafeFS265kVmfylUgl/T6epqKivMRgeij4k31p4dbQtD8/S9Gu2C6i0Uh86/x2mlzu2jqIgQg6nceazfEGhxnTbfVbQ7t5Cb40+SUevHCSDGGXoeo5yK5exv3sjKuxJoZk2SxSDKsOx9iOoI6H8RXT+EvFs3hO7kkjt49Z0SbAvNPuvuuvvj7rejj/wCtXpUa0KjcK70fXs+jt/X6PohKMnyzen5HKpNJAw3BZE7qwyGHpUrXyHG2DaPTzWPHpXW+MT4Vv51vfCaXtha3A3eRdLu8t+6Bx97Hr7964yWApzwV/vA5FY1oSoycFJNeWpM4um+W9zorVEmsG33ljd2LKWS2vLoxywP/ALPf8uGGMjI4uaDbWOo+O7OLxDdQ2+mmWQ+bMV8pUCsYhz8u3hQB07VxpjIUNlcH/aGfyrZsdJ1C6kt7KB7FzLerZxiS4iIEjdOSeE/2vu571hTmo1FKSvZ7d/Izi7STaNbxZaWeleLFXw3exXcTW8LvJb7NgcoPMUhPkx97IHHXjFMnZYdJ8iG807TrFh5lwtpcGW4um/hVvQDsvCjknJxVLVtK1PTLi+0u6fTka1vvsU3kTw/NICejA5Mfyn5vu9MnpXPhD6j86dSanUclG1+gSalJtKxrWmpW0JcOrbWQrlYQXH0Ytwe2cHqeKpxrPf3AitYuWPyRoOAPqe3qTXTeDvhxr/je6SDQNOludxAMgGEX6seBXp1nbyfADxZJb/2Noni/XVtIXs5jP5lvYXbN1nQ4DMvZW2gHDV1/Vq7pKpJWibulV9nztaF7w/8AB/SvhX4Xh8b/ABjxJqeoJ/xS/hpQfOvHPS5mXgrCvUDgtjtxnzG+8baQLW4a0027m1ScsWnluTDGGPVikRBYjoATtAwMHu34n+KNY1rxhrFzr+ut4j1WSQx3WqGTcJccFIscLEDkALwQB0BxXBE5rCcnBciMnpoDMWJLEkk5JJ60lFFc+xGwUUUVAgp8UzwOHiYow6EGmUU7gatjr13YzM8boyuuySKSNWjdeu0oRjFap1HQLtfP+y3GkXyfMhtiJoGYcjKOdyjP+0w9q5WjJrphiJxjyPVdn+nb5GsajSs9UdEl/LrUuJ9O0+eRss8iQ+QQB1J8vA/Sr9t4NuNQkEdtYqsjHAUXmMnpgZX1469c+hxyAdl+6xH0NL5r4wWbH1pRlT+0r/MlOPU9gg/Zz8VS20VyZNGSKRQ4MmpAEKcnJG3P3MPjrtdO7oG4LxHot34N1qfSruTTmvbVlWc2zifypMAlCxyNy5w2OhBGeK57z5P77fnUZYmhyp291A3G2iPRdK+Jeo+G9BbRtL1W8ltWkaRljPkKS3Ubh85Htla47U9budUYfaHAjUkrEg2oueuAO/v196y8mkrarjK1WKhJ6LZGk605pRb0QrMW6mkpM0tcNzG4UUUmaQj/2Q==
+local YUI_AVATAR_BASE64 = [[
 ]]
 
 local function decodeYuiAvatarBase64(encoded)
@@ -3151,13 +3151,7 @@ do
             if tv == "Instance" then
                 parts[#parts + 1] = v.ClassName .. ":" .. v.Name
             elseif tv == "table" then
-                local fr = rawget(v, "FireRate")
-                local bs = rawget(v, "BulletSpeed") or rawget(v, "velocity")
-                if fr ~= nil or bs ~= nil then
-                    parts[#parts + 1] = M.fmtStr("tbl(FR=%s,BS=%s)", tostring(fr), tostring(bs))
-                else
-                    parts[#parts + 1] = "tbl" .. describeTableKeysShort(v)
-                end
+                parts[#parts + 1] = "tbl" .. describeTableKeysShort(v)
             elseif tv == "number" or tv == "boolean" or tv == "string" then
                 parts[#parts + 1] = tostring(v):sub(1, 24)
             else
@@ -3180,7 +3174,7 @@ do
     end
 
     local STOCK_STAT_KEYS = {
-        "FireRate", "BulletSpeed", "velocity", "BulletDrop",
+        "FireRate", "BulletSpeed", "velocity", "BulletDrop", "BulletSpread",
         "OverheatIncrement", "OverheatCount", "CooldownTime", "RegenDelay",
         "RPM", "ShotsPerSecond", "FireDelay", "FireCooldown",
     }
@@ -3210,15 +3204,12 @@ do
 
     -- Safe non-namecall precacher: called when entering a vehicle or scanning base turrets (NEVER inside __namecall!)
     local PrecachedVehicles = setmetatable({}, {__mode = "k"})
-    local function captureTurretHierarchyStock(modInst, tbl, rootModel)
+    -- Capture stock stats ONLY on exact turret model (modInst.Parent) — NEVER parent p2 (prevents cross-turret stat mismatch!)
+    local function captureTurretHierarchyStock(modInst, tbl, _rootModel)
         if not (modInst and type(tbl) == "table") then return end
         local p1 = modInst.Parent
         if p1 and p1 ~= workspace then
             captureTurretStockFromTable(p1, tbl)
-            local p2 = p1.Parent
-            if p2 and p2 ~= workspace and p2 ~= rootModel and not isVehicleWorkspaceContainer(p2) then
-                captureTurretStockFromTable(p2, tbl)
-            end
         end
     end
 
@@ -3297,9 +3288,49 @@ do
         return changed and clone or tbl, changed
     end
 
-    -- Never mutate RegisterTurretHit arg5 (proven in v42 dump: mutating arg5 breaks 100% of turret damage!).
-    function GunMods.sanitizeRemoteArgs()
-        return false
+    -- Exact-turret pure-Lua remote table sanitizer (ZERO Roblox method calls — 100% safe inside __namecall!).
+    -- Restores arg5.FireRate / BulletSpeed / BulletDrop / BulletSpread ONLY for the exact turret model (args[1])!
+    function GunMods.sanitizeRemoteArgs(args, nArgs, rName)
+        if nArgs <= 0 then return false end
+        local rl = type(rName) == "string" and rName:lower() or ""
+        local stockMap = nil
+        if rl == "registerturrethit" or rl == "turrethit" or rl:find("registerturrethit", 1, true) then
+            local tInst = args[1]
+            if tInst ~= nil then
+                stockMap = TurretStockStats[tInst]
+            end
+        else
+            for i = 1, M.min(nArgs, 3) do
+                local a = args[i]
+                if a ~= nil and TurretStockStats[a] then
+                    stockMap = TurretStockStats[a]
+                    break
+                end
+            end
+        end
+
+        if not stockMap and not GunMods.hasAnyMod() and next(TableVault) == nil then
+            return false
+        end
+
+        local changed = false
+        for i = 1, M.min(nArgs, 8) do
+            local v = args[i]
+            if type(v) == "table" then
+                local rep, ch = cloneAndRestoreTableWithStock(v, stockMap, 0)
+                if ch then
+                    args[i] = rep
+                    changed = true
+                end
+            end
+        end
+        if changed then
+            ModStats.sanitizedSends += 1
+            if rName then
+                GunMods.SanitizedRemotes[rName] = (GunMods.SanitizedRemotes[rName] or 0) + 1
+            end
+        end
+        return changed
     end
 
     local VEHICLE_WS_LIST = {
@@ -3663,11 +3694,11 @@ do
             or kl:find("gamepass", 1, true) or kl:find("productid", 1, true) or kl:find("robux", 1, true) then
             return nil, nil
         end
-        if kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
-            -- Never mutate overheat count/increment (keeps client & server overheat counters 100% synced!)
+        if kl == "cooldowntime" or kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
+            -- Never mutate overheat/cooldown keys (keeps client & server overheat counters 100% synced!)
             return nil, nil
-        elseif kl == "cooldowntime" then
-            return "firerate", "cooldown"
+        elseif kl == "bulletspread" then
+            return "firerate", "spread"
         elseif kl == "bulletdrop" then
             return "speed", "drop"
         elseif RPM_KEY_SET[kl] then
@@ -3692,9 +3723,9 @@ do
             if not Config.GunFireRateEnabled then
                 return nil
             end
-            if mode == "cooldown" then
-                -- Trim overheat cooldown to 0.80x so MGs & autocannons cool down faster while staying server-valid
-                return M.max(0.5, M.floor(origVal * 0.80 * 100 + 0.5) / 100)
+            if mode == "spread" then
+                -- Tight laser spread while arg5 sanitization preserves stock table on server
+                return 0.02
             end
             local _, _, desiredDelay = GunMods.getFireRates()
             local origDelay, unitKind
@@ -3711,23 +3742,15 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Proven War Tycoon Real-Damage Fast FireRate (from v28-fixed + C-RAM & multi-rocket support):
-            --   • Autocannons & Explosive MGs (orig < 600 RPM, e.g. Stryker 250/500, BMPT 325): boosts straight up to 600 RPM (up to 2.4x faster!)
-            --   • Multi-Rocket Pods (e.g. BMPT 140, Stryker 250/300): boosts up to 1.45x (capped at 600 RPM)
-            --   • High-RPM stock MGs (600–899 RPM, e.g. BMPT Coax 625): stays stock (or up to 650) so server NEVER drops damage packets!
-            --   • Rotary / C-RAM (>= 900 RPM, e.g. CRAM 1000): boosts up to 1.20x (1000 -> 1200 RPM)
+            -- Strictly Inside War Tycoon Server Real-Damage Window (1.08x = 92.6% shot delay > 90% server limit!):
+            --   (1.12x = 89.3% and 600 RPM = 54% both tripped server anti-rapidfire -> 0 damage!)
+            --   • Autocannons / Explosive MGs / MGs: up to 1.08x stock RPM + exact arg5 stock sanitization
+            --   • C-RAM / Rotary (>= 900 RPM): up to 1.10x stock RPM
+            --   • Multi-Rocket Pods (RocketAmount >= 2): up to 1.15x stock RPM
             local origRpm = 60 / origDelay
             local desiredRpm = 60 / M.max(0.008, desiredDelay)
-            local maxSafeRpm
-            if origRpm >= 900 then
-                maxSafeRpm = origRpm * 1.20
-            elseif origRpm >= 600 then
-                maxSafeRpm = origRpm
-            elseif wKind == "rocket" then
-                maxSafeRpm = M.min(origRpm * 1.45, 600)
-            else
-                maxSafeRpm = 600
-            end
+            local mult = (wKind == "rocket") and 1.15 or ((origRpm >= 900) and 1.10 or 1.08)
+            local maxSafeRpm = origRpm * mult
             local effRpm = M.min(M.max(origRpm, desiredRpm), M.max(origRpm, maxSafeRpm))
             effRpm = M.max(1, M.floor(effRpm + 0.5))
             local effDelay = 60 / effRpm
@@ -4285,8 +4308,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v43 ==="}
-        local compactParts = {"YUI_DUMP_v43"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v44 ==="}
+        local compactParts = {"YUI_DUMP_v44"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4359,6 +4382,9 @@ do
                 addLine(vLine)
                 compactParts[#compactParts + 1] = vLine
                 dumpModelModules(myVeh, "Mod", 10)
+                if type(CharPhysics) == "table" and type(CharPhysics.dumpChassisInfo) == "function" then
+                    CharPhysics.dumpChassisInfo(myVeh, mySeat, addLine, compactParts)
+                end
             else
                 addLine("Vehicle: NONE (sit in a vehicle/tank/heli/plane/ship/sub/cram first)")
                 compactParts[#compactParts + 1] = "Vehicle: NONE"
@@ -8966,12 +8992,28 @@ do
         CharPhysics.applyWalkSpeed()
     end
 
-    -- Ground Vehicle Speed (MPH) — Works on ALL War Tycoon Ground Vehicles, Tanks, APCs & Hovercrafts!
-    -- Uses 1 MPH = 1.47 studs/s (War Tycoon A-Chassis speedometer scale), preserves Y gravity (zero fling!).
+    -- Ground Vehicle Speed (MPH) v2 — Full War Tycoon Mobile (Arceus X) & PC Support!
+    --   • Reads throttle from ALL 6 War Tycoon sources:
+    --       1) VehicleSeat.ThrottleFloat / Throttle
+    --       2) PC Keyboard (W/S/Up/Down)
+    --       3) PlayerGui A-Chassis / Tank Drive GUI Values (Throttle / Gas / Brake)
+    --       4) Mobile On-Screen Drive Buttons (GuiState == Enum.GuiState.Press)
+    --       5) Humanoid.MoveDirection (Mobile Thumbstick)
+    --       6) Active Wheel Motors (HingeConstraint / CylindricalConstraint AngularVelocity)
+    --   • Patches A-Chassis Tune / TankConfig / Chassis ModuleScripts + Wheel Motors
+    --   • Steps in Heartbeat + Stepped (AFTER A-Chassis physics) at 1 MPH = 1.47 studs/s, preserving Y gravity (zero fling!)
     local vehSeatBackup = setmetatable({}, {__mode = "k"})
     local vehChassisBackup = setmetatable({}, {__mode = "k"})
+    local vehWheelCache = setmetatable({}, {__mode = "k"})
     local lastPatchedSpeedVeh = nil
+    local lastPatchedSpeedMph = -1
     local lastSpeedDtT = 0
+    local cachedDriveGuiT = -100
+    local cachedThrottleVal = nil
+    local cachedBrakeVal = nil
+    local cachedGasBtns = {}
+    local cachedRevBtns = {}
+    CharPhysics.vehSpeedDebug = "Idle"
 
     function CharPhysics.restoreVehicleSpeed()
         for seat, rec in pairs(vehSeatBackup) do
@@ -8992,32 +9034,60 @@ do
             vehChassisBackup[tbl] = nil
         end
         lastPatchedSpeedVeh = nil
+        lastPatchedSpeedMph = -1
+        CharPhysics.vehSpeedDebug = "Restored"
     end
 
-    local function applyChassisTuneSpeed(veh, targetMph, targetStuds)
-        if not (veh and veh.Parent) then return end
+    local function getVehicleWheelMotors(veh)
+        local list = vehWheelCache[veh]
+        if list then return list end
+        list = {}
         for _, d in ipairs(veh:GetDescendants()) do
-            if d:IsA("ModuleScript") then
-                local nl = d.Name:lower()
-                if nl:find("tune", 1, true) or nl == "tankconfig" or nl:find("chassis", 1, true) then
-                    local okR, tbl = pcall(require, d)
-                    if okR and type(tbl) == "table" and not (table and table.isfrozen and table.isfrozen(tbl)) then
-                        local bak = vehChassisBackup[tbl]
-                        local function setField(k, newVal)
-                            local cur = rawget(tbl, k)
-                            if type(cur) == "number" and cur > 0 then
-                                if not bak then bak = {}; vehChassisBackup[tbl] = bak end
-                                if bak[k] == nil then bak[k] = cur end
-                                pcall(function() tbl[k] = newVal end)
+            if d:IsA("HingeConstraint") or d:IsA("CylindricalConstraint") then
+                if d.ActuatorType == Enum.ActuatorType.Motor then
+                    list[#list + 1] = d
+                end
+            end
+        end
+        vehWheelCache[veh] = list
+        return list
+    end
+
+    local function refreshMobileDriveGuiCache()
+        local now = M.clock()
+        if (now - cachedDriveGuiT) < 0.75 then return end
+        cachedDriveGuiT = now
+        cachedThrottleVal = nil
+        cachedBrakeVal = nil
+        cachedGasBtns = {}
+        cachedRevBtns = {}
+
+        local pGui = Player:FindFirstChildOfClass("PlayerGui")
+        if not pGui then return end
+        for _, gui in ipairs(pGui:GetChildren()) do
+            if gui:IsA("ScreenGui") and gui.Enabled then
+                local gl = gui.Name:lower()
+                if gl:find("chassis", 1, true) or gl:find("drive", 1, true) or gl:find("veh", 1, true)
+                    or gl:find("tank", 1, true) or gl:find("car", 1, true) or gl:find("mobile", 1, true)
+                    or gl:find("control", 1, true) or gl:find("hud", 1, true) then
+                    for _, d in ipairs(gui:GetDescendants()) do
+                        local dl = d.Name:lower()
+                        if d:IsA("NumberValue") or d:IsA("IntValue") or d:IsA("BoolValue") then
+                            if dl == "throttle" or dl == "gas" or dl == "accel" or dl == "throttlefloat" then
+                                cachedThrottleVal = d
+                            elseif dl == "brake" or dl == "reverse" or dl == "handbrake" then
+                                cachedBrakeVal = d
                             end
-                        end
-                        if rawget(tbl, "MaxSpeed") ~= nil then
-                            setField("MaxSpeed", M.max(bak and bak.MaxSpeed or rawget(tbl, "MaxSpeed"), targetMph))
-                        end
-                        if rawget(tbl, "Horsepower") ~= nil then
-                            local baseHp = (bak and bak.Horsepower) or rawget(tbl, "Horsepower")
-                            local scale = M.clamp(targetMph / 65, 1.2, 6.0)
-                            setField("Horsepower", M.floor(baseHp * scale + 0.5))
+                        elseif (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+                            local txt = (d:IsA("TextButton") and d.Text or ""):lower()
+                            local comb = dl .. " " .. txt
+                            if comb:find("gas", 1, true) or comb:find("accel", 1, true) or comb:find("throttle", 1, true)
+                                or comb:find("forward", 1, true) or dl == "up" or dl == "w" then
+                                cachedGasBtns[#cachedGasBtns + 1] = d
+                            elseif comb:find("reverse", 1, true) or comb:find("brake", 1, true)
+                                or comb:find("backward", 1, true) or dl == "down" or dl == "s" then
+                                cachedRevBtns[#cachedRevBtns + 1] = d
+                            end
                         end
                     end
                 end
@@ -9025,7 +9095,154 @@ do
         end
     end
 
-    function CharPhysics.stepVehicleSpeed()
+    local function applyChassisTuneSpeed(veh, targetMph, targetStuds)
+        if not (veh and veh.Parent) then return end
+        local scale = M.clamp(targetMph / 55, 1.15, 8.0)
+        for _, d in ipairs(veh:GetDescendants()) do
+            if d:IsA("ModuleScript") then
+                local nl = d.Name:lower()
+                if nl:find("tune", 1, true) or nl == "tankconfig" or nl:find("chassis", 1, true)
+                    or nl:find("drive", 1, true) or nl:find("engine", 1, true) then
+                    local okR, tbl = pcall(require, d)
+                    if okR and type(tbl) == "table" and not (table and table.isfrozen and table.isfrozen(tbl)) then
+                        local bak = vehChassisBackup[tbl]
+                        local function saveAndSet(k, newVal)
+                            local cur = rawget(tbl, k)
+                            if type(cur) == "number" and cur > 0 then
+                                if not bak then bak = {}; vehChassisBackup[tbl] = bak end
+                                if bak[k] == nil then bak[k] = cur end
+                                pcall(function() tbl[k] = newVal end)
+                            end
+                        end
+                        local function getBase(k)
+                            return (bak and bak[k]) or rawget(tbl, k)
+                        end
+                        for _, spKey in ipairs({"MaxSpeed", "TopSpeed", "ForwardSpeed", "Speed", "MaxForwardSpeed"}) do
+                            if type(rawget(tbl, spKey)) == "number" then
+                                saveAndSet(spKey, M.max(getBase(spKey), targetMph))
+                            end
+                        end
+                        for _, hpKey in ipairs({"Horsepower", "PeakTorque", "Torque", "EnginePower", "Power", "Acceleration", "Accel"}) do
+                            if type(rawget(tbl, hpKey)) == "number" then
+                                saveAndSet(hpKey, M.floor(getBase(hpKey) * scale + 0.5))
+                            end
+                        end
+                        for _, rpmKey in ipairs({"Redline", "PeakRPM", "MaxRPM"}) do
+                            if type(rawget(tbl, rpmKey)) == "number" then
+                                saveAndSet(rpmKey, M.floor(getBase(rpmKey) * M.clamp(scale * 0.75, 1.1, 4.0) + 0.5))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    function CharPhysics.dumpChassisInfo(veh, seat, addLine, compactParts)
+        if not (veh and veh.Parent) then return end
+        local wheels = getVehicleWheelMotors(veh)
+        local chassisMods = {}
+        for _, d in ipairs(veh:GetDescendants()) do
+            if d:IsA("ModuleScript") then
+                local nl = d.Name:lower()
+                if nl:find("tune", 1, true) or nl:find("chassis", 1, true) or nl:find("tank", 1, true) or nl:find("drive", 1, true) then
+                    chassisMods[#chassisMods + 1] = (d.Parent and d.Parent.Name or "?") .. "." .. d.Name
+                end
+            end
+        end
+        local info = M.fmtStr("Chassis: seat=%s(%s) wheels=%d mods=[%s] speed=%s(%dMPH) dbg=%s",
+            seat and seat.Name or "nil", seat and seat.ClassName or "nil",
+            #wheels, table.concat(chassisMods, ","),
+            tostring(Config.VehicleSpeedEnabled), M.floor(tonumber(Config.VehicleSpeedMPH) or 120),
+            tostring(CharPhysics.vehSpeedDebug))
+        addLine(info)
+        compactParts[#compactParts + 1] = info
+    end
+
+    local function readDriverThrottle(myVeh, mySeat, flatLook, curAlong)
+        local throttle = 0
+        local source = "none"
+
+        -- 1. Standard VehicleSeat.ThrottleFloat / Throttle
+        if mySeat:IsA("VehicleSeat") then
+            local tf = tonumber(mySeat.ThrottleFloat) or tonumber(mySeat.Throttle) or 0
+            if M.abs(tf) >= 0.05 then
+                return M.clamp(tf, -1, 1), "Seat"
+            end
+        end
+
+        -- 2. PC Keyboard W/S/Up/Down
+        if UIS:GetFocusedTextBox() == nil then
+            if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
+                return 1, "KeyW"
+            elseif UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
+                return -1, "KeyS"
+            end
+        end
+
+        -- 3. PlayerGui A-Chassis / Tank Drive Values & Mobile Press Buttons
+        refreshMobileDriveGuiCache()
+        if cachedThrottleVal and cachedThrottleVal.Parent then
+            local v = cachedThrottleVal.Value
+            if type(v) == "number" and M.abs(v) >= 0.05 then
+                return M.clamp(v, -1, 1), "GuiVal"
+            elseif v == true then
+                return 1, "GuiBool"
+            end
+        end
+        local brakeHeld = false
+        if cachedBrakeVal and cachedBrakeVal.Parent then
+            local bv = cachedBrakeVal.Value
+            if (type(bv) == "number" and bv >= 0.1) or bv == true then
+                brakeHeld = true
+            end
+        end
+        for _, b in ipairs(cachedGasBtns) do
+            if b and b.Parent and b.Visible then
+                local okG, st = pcall(function() return b.GuiState end)
+                if okG and st == Enum.GuiState.Press then
+                    return 1, "MobGas"
+                end
+            end
+        end
+        for _, b in ipairs(cachedRevBtns) do
+            if b and b.Parent and b.Visible then
+                local okG, st = pcall(function() return b.GuiState end)
+                if okG and st == Enum.GuiState.Press then
+                    return -1, "MobRev"
+                end
+            end
+        end
+
+        -- 4. Mobile Thumbstick (Humanoid.MoveDirection)
+        local char = Player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.MoveDirection.Magnitude >= 0.15 then
+            local proj = hum.MoveDirection:Dot(flatLook)
+            if M.abs(proj) >= 0.15 then
+                return (proj > 0) and 1 or -1, "Thumbstick"
+            end
+        end
+
+        -- 5. Active Wheel Motors (HingeConstraint / CylindricalConstraint driven by War Tycoon's own mobile/tank script!)
+        if not brakeHeld then
+            local wheels = getVehicleWheelMotors(myVeh)
+            local activeMotors = 0
+            for i = 1, #wheels do
+                local w = wheels[i]
+                if w and w.Parent and M.abs(w.AngularVelocity) >= 2.0 then
+                    activeMotors += 1
+                end
+            end
+            if activeMotors > 0 and M.abs(curAlong) >= 1.5 then
+                return (curAlong > 0) and 1 or -1, "WheelMotor"
+            end
+        end
+
+        return throttle, source
+    end
+
+    function CharPhysics.stepVehicleSpeed(stepDt)
         if not (Config.Active and Config.VehicleSpeedEnabled) then
             if lastPatchedSpeedVeh ~= nil then
                 CharPhysics.restoreVehicleSpeed()
@@ -9052,34 +9269,17 @@ do
             if mySeat.MaxSpeed < targetStuds then
                 pcall(function() mySeat.MaxSpeed = targetStuds end)
             end
-            local wantTorque = M.max(vehSeatBackup[mySeat].torque, 120)
+            local wantTorque = M.max(vehSeatBackup[mySeat].torque, 200)
             if mySeat.Torque < wantTorque then
                 pcall(function() mySeat.Torque = wantTorque end)
             end
         end
 
-        if lastPatchedSpeedVeh ~= myVeh then
+        if lastPatchedSpeedVeh ~= myVeh or lastPatchedSpeedMph ~= mph then
             lastPatchedSpeedVeh = myVeh
+            lastPatchedSpeedMph = mph
             pcall(applyChassisTuneSpeed, myVeh, mph, targetStuds)
         end
-
-        -- Read live throttle (works on BOTH PC W/S AND Mobile thumbstick via VehicleSeat.ThrottleFloat!)
-        local throttle = 0
-        if mySeat:IsA("VehicleSeat") then
-            throttle = tonumber(mySeat.ThrottleFloat) or tonumber(mySeat.Throttle) or 0
-        end
-        if M.abs(throttle) < 0.05 and UIS:GetFocusedTextBox() == nil then
-            if UIS:IsKeyDown(Enum.KeyCode.W) then throttle = 1
-            elseif UIS:IsKeyDown(Enum.KeyCode.S) then throttle = -1 end
-        end
-        if M.abs(throttle) < 0.05 then
-            lastSpeedDtT = M.clock()
-            return
-        end
-
-        local now = M.clock()
-        local dt = M.clamp((lastSpeedDtT > 0) and (now - lastSpeedDtT) or (1 / 60), 0.004, 0.06)
-        lastSpeedDtT = now
 
         local driveRoot = nil
         pcall(function() driveRoot = mySeat.AssemblyRootPart end)
@@ -9093,28 +9293,54 @@ do
         if flatLook.Magnitude < 0.01 then return end
         flatLook = flatLook.Unit
 
-        local sign = (throttle > 0) and 1 or -1
-        local dirVec = flatLook * sign
-        local maxSpeedNow = (sign > 0) and targetStuds or M.min(targetStuds * 0.55, 110)
-
         local curVel = driveRoot.AssemblyLinearVelocity
         local curHoriz = Vector3.new(curVel.X, 0, curVel.Z)
-        local curAlong = curHoriz:Dot(dirVec)
+        local curAlong = curHoriz:Dot(flatLook)
 
-        -- Smoothly accelerate toward target MPH (preserving Y velocity so vehicle hugs ground with ZERO flinging!)
-        if curAlong < maxSpeedNow then
-            local accelRate = M.clamp(maxSpeedNow * 1.45, 75, 420)
-            local nextAlong = M.min(maxSpeedNow, M.max(curAlong, 0) + accelRate * dt)
-            -- Gentle lateral grip damping so turning at high MPH stays smooth & planted
-            local lateral = curHoriz - dirVec * curAlong
-            local nextHoriz = dirVec * nextAlong + lateral * M.clamp(1 - dt * 5.5, 0.35, 0.92)
+        local throttle, srcName = readDriverThrottle(myVeh, mySeat, flatLook, curAlong)
+        if M.abs(throttle) < 0.05 then
+            lastSpeedDtT = M.clock()
+            CharPhysics.vehSpeedDebug = M.fmtStr("Idle(%.0fMPH)", curHoriz.Magnitude / 1.47)
+            return
+        end
+
+        local now = M.clock()
+        local dt = M.clamp(tonumber(stepDt) or ((lastSpeedDtT > 0) and (now - lastSpeedDtT) or (1 / 60)), 0.004, 0.06)
+        lastSpeedDtT = now
+
+        local sign = (throttle > 0) and 1 or -1
+        local dirVec = flatLook * sign
+        local alongDir = curHoriz:Dot(dirVec)
+        local maxSpeedNow = (sign > 0) and targetStuds or M.min(targetStuds * 0.55, 115)
+
+        -- Raise wheel motor angular speed ceiling so A-Chassis wheels spin WITH our boost instead of braking against us!
+        local wheels = getVehicleWheelMotors(myVeh)
+        local wantWheelRad = M.max(30, maxSpeedNow / 1.8)
+        for i = 1, #wheels do
+            local w = wheels[i]
+            if w and w.Parent then
+                local av = w.AngularVelocity
+                if M.abs(av) > 0.5 and M.abs(av) < wantWheelRad then
+                    pcall(function()
+                        w.AngularVelocity = (av > 0 and 1 or -1) * wantWheelRad
+                        if w.MotorMaxTorque < 1e6 then w.MotorMaxTorque = 1e6 end
+                    end)
+                end
+            end
+        end
+
+        if alongDir < maxSpeedNow then
+            local accelRate = M.clamp(maxSpeedNow * 1.85, 95, 520)
+            local nextAlong = M.min(maxSpeedNow, M.max(alongDir, 0) + accelRate * dt)
+            local lateral = curHoriz - dirVec * alongDir
+            local nextHoriz = dirVec * nextAlong + lateral * M.clamp(1 - dt * 5.0, 0.35, 0.92)
             pcall(function()
                 driveRoot.AssemblyLinearVelocity = Vector3.new(nextHoriz.X, curVel.Y, nextHoriz.Z)
             end)
         end
+        CharPhysics.vehSpeedDebug = M.fmtStr("%s->%.0f/%dMPH", srcName, curHoriz.Magnitude / 1.47, M.floor(mph))
     end
 end
-
 ----------------------------------------------------------------
 -- Performance Telemetry & Optimizer Engine (from Perf Stats)
 ----------------------------------------------------------------
@@ -9887,7 +10113,6 @@ local function startPerfAndCharLoops()
         if Config.FlyEnabled or CharPhysics.flyLinVel or CharPhysics.bodyVel or CharPhysics.isNoclipping then CharPhysics.stepFly() end
         if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
-        if Config.VehicleSpeedEnabled then CharPhysics.stepVehicleSpeed() end
 
         if renderDt > 0 and renderDt < 0.5 then
             local instFPS, instMs = 1 / renderDt, renderDt * 1000
@@ -9967,11 +10192,12 @@ local function startPerfAndCharLoops()
     end))
 
     local visAcc, hideSweepAcc = 0, 0
-    Core.trackCombat(RunService.Stepped:Connect(function()
+    Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
         if myGen ~= Runtime.Gen or not Config.Active then return end
         if Config.FlyEnabled or CharPhysics.isNoclipping then CharPhysics.stepFlyNoclip() end
         if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
+        if Config.VehicleSpeedEnabled then CharPhysics.stepVehicleSpeed(stepDt) end
     end))
 
     local function onMoveKeyEvent(input)
@@ -10001,6 +10227,9 @@ local function startPerfAndCharLoops()
         end
         if Config.WalkSpeedEnabled then
             CharPhysics.stepWalkSpeed()
+        end
+        if Config.VehicleSpeedEnabled then
+            CharPhysics.stepVehicleSpeed(dt)
         end
 
         if Config.KorbloxRight or Config.Headless then
@@ -12382,8 +12611,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 3,
-            "🔥 Vehicle & C-RAM Fire Rate (BMPT / Stryker / MGs / C-RAM)",
-            "Boosts autocannons & MGs up to 600 RPM (CRAM 1200) · Skips 100mm/120mm+ cannons",
+            "🔥 Vehicle & C-RAM Fire Rate + Laser Spread (100% Real Dmg)",
+            "Server-valid RPM (1.08x MGs/Autocannons · 1.10x CRAM · 1.15x Rockets) + 0 Spread",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -12394,8 +12623,8 @@ local function buildPlainHubUI(onRefresh, onKill)
         )
         addInputCard(
             G, 4,
-            "⚡ Fire Rate Value (Set 600+ or 2400 / inf for Max Real-Damage Speed)",
-            "Values >= 600 boost Stryker (250->600), BMPT (325->600) & CRAM (1000->1200) w/ 100% dmg",
+            "⚡ Fire Rate Target RPM (0 - inf | Default: 2400)",
+            "Auto-clamped inside War Tycoon's 90% server window + stock arg5 for real dmg",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
