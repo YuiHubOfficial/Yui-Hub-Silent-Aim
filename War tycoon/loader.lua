@@ -124,6 +124,7 @@ Env.__YUI_WT_LIVE_REFS_V11 = nil
 Env.__YUI_WT_LIVE_REFS_V15 = nil
 Env.__YUI_WT_LIVE_REFS_V36 = nil
 Env.__YUI_WT_NC_HANDLER_V36 = nil
+Env.__YUI_WT_NC_HANDLER_V46 = nil
 Env.__YUI_WT_IDX_HANDLER_V36 = nil
 Env.__YUI_AC_HANDLER = nil
 Env.__YUI_ROCKET_HANDLER = nil
@@ -141,6 +142,7 @@ Env.sneeky_lock_aircraft = nil
 Env.sneeky_ac130_only = nil
 if Env.sneeky_lock_submarines == nil then Env.sneeky_lock_submarines = true end
 if Env.sneeky_lock_ac130 == nil then Env.sneeky_lock_ac130 = true end
+if Env.sneeky_lock_drones == nil then Env.sneeky_lock_drones = true end
 
 local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
@@ -2424,6 +2426,9 @@ local RocketProxyStats = {
     turretFireRedirs = 0,
     turretHitRedirs = 0,
     rocketHitRedirs = 0,
+    rayRedirs = 0,
+    vpRedirs = 0,
+    mouseRedirs = 0,
     legacyHooked = false,
 }
 local RemoteNameCache = setmetatable({}, {__mode = "k"})
@@ -2731,6 +2736,8 @@ local VEHICLE_CONTAINER_NAMES = {
     ["Aircraft Workspace"]   = true,
     ["Gunship Workspace"]    = true,
     ["Drone Workspace"]      = true,
+    ["Drones"]               = true,
+    ["UAV Workspace"]        = true,
     ["RC Workspace"]         = true,
     ["Turret Workspace"]     = true,
     ["ACS_WorkSpace"]        = true,
@@ -2762,7 +2769,7 @@ local function isVehicleWorkspaceContainer(inst)
         or nl:find("aircraft", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true)
         or nl:find("sub", 1, true) or nl:find("naval", 1, true) or nl:find("tank", 1, true)
         or nl:find("veh", 1, true) or nl:find("hover", 1, true) or nl:find("gunship", 1, true)
-        or nl:find("drone", 1, true)
+        or nl:find("drone", 1, true) or nl:find("uav", 1, true)
     if hasVehKw then
         if nl:find("workspace", 1, true) or (inst.Parent and inst.Parent.Name == "Game Systems") then
             return true
@@ -2795,6 +2802,7 @@ local function getVehicleModelFromPart(part, charToSkip)
     return bestModel
 end
 
+local getLocalTycoonTurrets
 local function getLocalVehicleAndSeat()
     local myEntry = PlayerCache[Player]
     local char = Player.Character
@@ -2824,6 +2832,19 @@ local function getLocalVehicleAndSeat()
         local camVeh = getVehicleModelFromPart(subj, char)
         if camVeh then
             return camVeh, subj
+        end
+    end
+    -- Fallback 3: Scriptable-camera Base Turrets / C-RAM / Remote Consoles (UseCamPart = true)
+    if cam and cam.CameraType == Enum.CameraType.Scriptable then
+        local camP = cam.CFrame.Position
+        for _, tm in ipairs(getLocalTycoonTurrets(false)) do
+            if tm and tm.Parent then
+                local okP, tCF = pcall(tm.GetPivot, tm)
+                if okP and tCF and (camP - tCF.Position).Magnitude <= 45 then
+                    local camPart = tm:FindFirstChild("CamPart", true) or tm.PrimaryPart or tm:FindFirstChildWhichIsA("BasePart", true)
+                    return tm, camPart
+                end
+            end
         end
     end
     return nil, nil
@@ -2924,7 +2945,7 @@ local function getLocalTycoonModel()
     return nil
 end
 
-local function getLocalTycoonTurrets(forceFresh)
+getLocalTycoonTurrets = function(forceFresh)
     local now = M.clock()
     if (not forceFresh) and (now - lastTycoonTurretScan) < 2.0 then
         return cachedTycoonTurrets
@@ -4342,8 +4363,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v45 ==="}
-        local compactParts = {"YUI_DUMP_v45"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v46 ==="}
+        local compactParts = {"YUI_DUMP_v46"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4352,12 +4373,13 @@ do
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue))
-            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s WB=%s FOV=%s AutoAim=%s RocketRedir=%d RktHit=%d AimRedir=%d HitRedir=%d",
+            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s WB=%s FOV=%s AutoAim=%s Rkt=%d RktHit=%d Aim=%d Fire=%d Hit=%d Ray=%d VP=%d M=%d",
                 ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
                 tostring(Env.sneeky_silent_aim), tostring(Env.sneeky_wallbang), formatFovValue(Env.sneeky_fov_size),
                 tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.rocketHitRedirs,
-                RocketProxyStats.turretAimRedirs, RocketProxyStats.turretHitRedirs)
+                RocketProxyStats.turretAimRedirs, RocketProxyStats.turretFireRedirs, RocketProxyStats.turretHitRedirs,
+                RocketProxyStats.rayRedirs, RocketProxyStats.vpRedirs, RocketProxyStats.mouseRedirs)
             addLine(h1)
             addLine(h2)
             compactParts[#compactParts + 1] = h1
@@ -4986,6 +5008,15 @@ local SubScanCfg = {
         "project 941", "red october", "ssn-", "ssbn", "ssgn", "k-141", "i-400", "surcouf",
         "albacore", "barbel", "skipjack", "permit", "sturgeon", "narwhal", "boomer",
     },
+    droneKw = {
+        "drone", "uav", "ucav", "reaper", "mq-9", "mq9", "mq-1", "mq1", "mq-28",
+        "predator", "bayraktar", "tb2", "tb-2", "switchblade", "fpv", "quadcopter",
+        "hexacopter", "octocopter", "loitering", "shahed", "lancet", "global hawk",
+        "rq-4", "rq4", "rq-170", "x-47", "recon drone", "bomb drone", "grenade drone",
+        "machine gun drone", "mg drone", "suicide drone", "attack drone", "destroyer drone",
+        "emp drone", "gun drone", "missile drone", "rc car", "rc-xd", "rcxd", "rc drone",
+        "scout drone", "kamikaze",
+    },
     structKw = {
         "periscope", "torpedo", "ballast", "conning", "diveplane", "dive plane",
         "submerge", "sonar", "subconfig", "submarineconfig", "depthgauge", "depth",
@@ -5050,7 +5081,29 @@ local function isSubmarineModel(model, hintCat)
     return false
 end
 
--- Detects Submarines and AC-130 Gunships across ALL Game Systems & workspace folders!
+local function isDroneModel(model, hintCat)
+    if not (model and model.Parent) then return false end
+    local ml = model.Name:lower()
+    local pl = (model.Parent and model.Parent.Name or ""):lower()
+    if ml:find("spawner", 1, true) or ml:find("pad", 1, true) or ml:find("button", 1, true)
+        or ml:find("screen", 1, true) or ml:find("console", 1, true) or ml:find("panel", 1, true)
+        or ml:find("room", 1, true) or ml:find("bunker", 1, true) or ml:find("station", 1, true)
+        or ml:find("dock", 1, true) or ml:find("building", 1, true) or ml:find("controller", 1, true) then
+        return false
+    end
+    if hintCat == "Drone" or pl:find("drone", 1, true) ~= nil or pl:find("uav", 1, true) ~= nil or pl == "rc workspace" then
+        return true
+    end
+    local padded = " " .. ml .. " "
+    for _, kw in ipairs(SubScanCfg.droneKw) do
+        if padded:find(kw, 1, true) or ml:find(kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Detects Submarines, AC-130 Gunships, and ALL Drones/UAVs across ALL Game Systems & workspace folders!
 local function classifySubOrAC130(model, hintCat)
     if not (model and model.Parent and model:IsA("Model")) then return nil end
     local p = model.Parent
@@ -5062,6 +5115,9 @@ local function classifySubOrAC130(model, hintCat)
     end
     if isAC130Model(model) then
         return "AC130"
+    end
+    if isDroneModel(model, hintCat) then
+        return "Drone"
     end
     if isSubmarineModel(model, hintCat) then
         return "Submarine"
@@ -5152,11 +5208,12 @@ local function getBestVehicleTargetPart(model, cat)
     local bestPart, bestScore = nil, -1e9
     local prim = model.PrimaryPart
 
+    local minPartMag = (cat == "Drone") and 0.25 or 1.2
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") then
             local sz = d.Size
             local mag = sz.Magnitude
-            if mag >= 1.2 then
+            if mag >= minPartMag then
                 local nl = d.Name:lower()
                 local isHitboxName = nl:find("hitbox", 1, true) ~= nil
                     or nl:find("hull", 1, true) ~= nil
@@ -5206,8 +5263,11 @@ local function getBestVehicleTargetPart(model, cat)
                         if nl:find("tower", 1, true) or nl:find("sail", 1, true) or nl:find("conning", 1, true) or nl:find("hull", 1, true) then
                             score += 2600
                         end
-                        -- Favor higher (less deeply submerged) solid parts of the submarine hull/tower!
                         score += M.clamp(d.Position.Y * 18, -800, 1200)
+                    elseif cat == "Drone" then
+                        if nl:find("drone", 1, true) or nl:find("uav", 1, true) or nl:find("frame", 1, true) or nl:find("center", 1, true) or nl:find("body", 1, true) or nl:find("hitbox", 1, true) then
+                            score += 2600
+                        end
                     end
                     if score > bestScore then
                         bestScore = score
@@ -5264,12 +5324,17 @@ local function refreshSubAndAC130List()
             elseif ch:IsA("Folder") then
                 local nl = ch.Name:lower()
                 if not SubScanCfg.skipFolders[nl] then
-                    local hint = nl:find("sub", 1, true) and "Submarine" or nil
+                    local hint = (nl:find("sub", 1, true) and "Submarine")
+                        or ((nl:find("drone", 1, true) or nl:find("uav", 1, true) or nl == "rc workspace") and "Drone")
+                        or nil
                     for _, sub in ipairs(ch:GetChildren()) do
                         if sub:IsA("Model") then
                             tryAdd(sub, hint)
                         elseif sub:IsA("Folder") then
-                            local subHint = sub.Name:lower():find("sub", 1, true) and "Submarine" or hint
+                            local snl = sub.Name:lower()
+                            local subHint = (snl:find("sub", 1, true) and "Submarine")
+                                or ((snl:find("drone", 1, true) or snl:find("uav", 1, true)) and "Drone")
+                                or hint
                             for _, sub2 in ipairs(sub:GetChildren()) do
                                 if sub2:IsA("Model") then
                                     tryAdd(sub2, subHint)
@@ -5282,15 +5347,18 @@ local function refreshSubAndAC130List()
         end
     end
 
-    -- 3. Scan top-level workspace for directly-spawned AC-130 Gunships or Submarines
+    -- 3. Scan top-level workspace for directly-spawned AC-130 Gunships, Drones/UAVs, or Submarines
     for _, ch in ipairs(workspace:GetChildren()) do
         if ch:IsA("Model") then
             tryAdd(ch, nil)
         elseif ch:IsA("Folder") then
             local nl = ch.Name:lower()
             if nl:find("gunship", 1, true) or nl:find("ac-130", 1, true) or nl:find("ac130", 1, true)
+                or nl:find("drone", 1, true) or nl:find("uav", 1, true) or nl == "rc workspace"
                 or nl:find("sub", 1, true) or nl:find("boat", 1, true) or nl:find("ship", 1, true) or nl:find("naval", 1, true) then
-                local hint = nl:find("sub", 1, true) and "Submarine" or nil
+                local hint = (nl:find("sub", 1, true) and "Submarine")
+                    or ((nl:find("drone", 1, true) or nl:find("uav", 1, true) or nl == "rc workspace") and "Drone")
+                    or nil
                 for _, sub in ipairs(ch:GetChildren()) do
                     if sub:IsA("Model") then
                         tryAdd(sub, hint)
@@ -5307,7 +5375,7 @@ end
 function GunMods.dumpSubAndAC130(addLine, compactParts)
     lastSubAC130Scan = -100
     local subList = refreshSubAndAC130List()
-    addLine("Detected Submarines & AC-130s (" .. tostring(#subList) .. "):")
+    addLine("Detected Submarines, AC-130s & Drones (" .. tostring(#subList) .. "):")
     local myVehNow = getLocalVehicleAndSeat()
     for i = 1, M.min(#subList, 8) do
         local rec = subList[i]
@@ -5327,7 +5395,7 @@ function GunMods.dumpSubAndAC130(addLine, compactParts)
         local navalNames = {}
         for _, f in ipairs(gs:GetChildren()) do
             local fl = f.Name:lower()
-            if fl:find("sub", 1, true) or fl:find("boat", 1, true) or fl:find("ship", 1, true) or fl:find("naval", 1, true) or fl:find("gunship", 1, true) then
+            if fl:find("sub", 1, true) or fl:find("boat", 1, true) or fl:find("ship", 1, true) or fl:find("naval", 1, true) or fl:find("gunship", 1, true) or fl:find("drone", 1, true) or fl:find("uav", 1, true) or fl:find("rc ", 1, true) then
                 local chN = {}
                 for _, c in ipairs(f:GetChildren()) do chN[#chN + 1] = c.Name end
                 navalNames[#navalNames + 1] = f.Name .. "[" .. table.concat(chN, ",") .. "]"
@@ -5541,18 +5609,21 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         end
     end
 
-    -- 2. Remote / Unmanned Enemy Submarines & AC-130 Gunships ONLY (no player inside them!)
+    -- 2. Remote / Unmanned Enemy Submarines, AC-130 Gunships & Drones/UAVs (no player inside them!)
     -- When Wallbang is ON and an enemy player is already locked in FOV, keep the 100% Headshot lock on the player!
     local lockSub = (Env.sneeky_lock_submarines ~= false)
     local lockAC130 = (Env.sneeky_lock_ac130 ~= false)
-    if (lockSub or lockAC130) and not (wallbangOn and foundPlayerTarget) then
+    local lockDrone = (Env.sneeky_lock_drones ~= false)
+    if (lockSub or lockAC130 or lockDrone) and not (wallbangOn and foundPlayerTarget) then
         local vehList = refreshSubAndAC130List()
         local vpMin = M.min(cam.ViewportSize.X, cam.ViewportSize.Y)
         for i = 1, #vehList do
             local rec = vehList[i]
             local vModel = rec.model
             local vCat = rec.cat
-            local allowed = (vCat == "Submarine" and lockSub) or (vCat == "AC130" and lockAC130)
+            local allowed = (vCat == "Submarine" and lockSub)
+                or (vCat == "AC130" and lockAC130)
+                or (vCat == "Drone" and lockDrone)
 
             if allowed and isTargetVehicleAlive(vModel) and not isModelOwnedByLocalPlayer(vModel, myVehNow) then
                 local aimPart, boundRadius = getBestVehicleTargetPart(vModel, vCat)
@@ -5568,8 +5639,9 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
                     else
                         screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
                         if not isInfFov and screenDist > maxFovDist then
-                            -- Angular silhouette grace so aiming anywhere on a large Submarine or AC-130 hull locks cleanly
-                            local angPx = M.clamp((boundRadius / M.max(pos.Z, 1)) * vpMin * 0.65, 0, 80)
+                            -- Silhouette grace for Submarines, AC-130s & fast small Drones/UAVs
+                            local minGrace = (vCat == "Drone") and 18 or 0
+                            local angPx = M.max(minGrace, M.clamp((boundRadius / M.max(pos.Z, 1)) * vpMin * 0.65, 0, 80))
                             local effDist = M.max(0, screenDist - angPx)
                             if effDist > maxFovDist then
                                 continue
@@ -6272,6 +6344,7 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.noFallDamage = (Config.NoFallDamage == true)
     LiveHookRefs.cam = cam
     LiveHookRefs.camPos = (cam and cam.CFrame.Position) or Vector3.zero
+    LiveHookRefs.camLook = (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
     LiveHookRefs.mrX = mouseLoc.X
     LiveHookRefs.mrY = mouseLoc.Y
     LiveHookRefs.miX = mouseLoc.X - inset.X
@@ -6332,6 +6405,7 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.hasRocketTarget = false
         LiveHookRefs.missileGuiding = false
         LiveHookRefs.targetPart = nil
+        LiveHookRefs.targetPos = nil
         LiveHookRefs.missileTargetPart = nil
         LiveHookRefs.targetChar = nil
         LiveHookRefs.targetVeh = nil
@@ -6376,15 +6450,17 @@ local function updateVehicleAimState(dt)
         rocketSpd, rocketGrav, isWireGuided, _, rocketTurnSpd = GunMods.getVehicleRocketProfile(myVeh, true)
     end
     local liveMissile = getActiveGuidedMissileState(now)
-    local activeLaunched = false
+    local recentWireActive = false
     for lbl, rec in pairs(MissileTracker.launched) do
-        if (now - (rec.born or 0)) > 9.5 then
+        local age = now - (rec.born or 0)
+        if age > 9.5 then
             MissileTracker.launched[lbl] = nil
-        else
-            activeLaunched = true
+        elseif age <= 3.0 then
+            recentWireActive = true
         end
     end
-    local recentWireLaunch = isWireGuided and (activeLaunched or (now - MissileTracker.lastTime) <= 5.5)
+    -- Only hijack turret aim for wire missile guidance while a missile is genuinely flying (never stuck for 9.5s!)
+    local recentWireLaunch = isWireGuided and (recentWireActive or (now - MissileTracker.lastTime) <= 2.4)
     local isGuidingMissile = (liveMissile ~= nil) or recentWireLaunch
 
     -- Anti-Flicker Target Lock Hysteresis:
@@ -6593,6 +6669,7 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.rocketAimPt = launchIntercept
     LiveHookRefs.wireGuidePt = wireGuidePt
     LiveHookRefs.targetPart = cPart
+    LiveHookRefs.targetPos = cPart.Position
     LiveHookRefs.missileTargetPart = missileAimPart
     LiveHookRefs.targetChar = cChar
     LiveHookRefs.targetVeh = cVeh
@@ -6824,8 +6901,8 @@ local function startHomingAndVelocityLoops()
                 end
             end
         end
-        -- Track observed velocity & centripetal acceleration for circling AC-130 Gunships & Submarines
-        if Env.sneeky_lock_submarines or Env.sneeky_lock_ac130 then
+        -- Track observed velocity & centripetal acceleration for AC-130 Gunships, Submarines & Drones/UAVs
+        if Env.sneeky_lock_submarines or Env.sneeky_lock_ac130 or Env.sneeky_lock_drones then
             local vehList = TrackedSubAndAC130
             for i = 1, #vehList do
                 local rec = vehList[i]
@@ -7039,8 +7116,9 @@ local function enableLegacyRocketMetamethodHook()
         return changed and clone or tbl, changed
     end
 
-    -- 100% Pure-Lua __namecall handler: ZERO Roblox :Method() calls, ZERO require(), ZERO Raycast()!
-    Env.__YUI_WT_NC_HANDLER_V36 = function(oldNc, self, method, ...)
+    -- 100% Pure-Lua __namecall handler (v46 — neutralizes any older v36 hook in same server!)
+    Env.__YUI_WT_NC_HANDLER_V36 = nil
+    Env.__YUI_WT_NC_HANDLER_V46 = function(oldNc, self, method, ...)
         local refs = Env.__YUI_WT_LIVE_REFS_V36
         if not refs or not refs.active or refs.purchaseOpen then
             if setnamecallmethod then setnamecallmethod(method) end
@@ -7079,6 +7157,7 @@ local function enableLegacyRocketMetamethodHook()
                 local rHitTag = refs.rocketHitRemotes and refs.rocketHitRemotes[self] or nil
                 local rWireTag = refs.wirePosRemotes and refs.wirePosRemotes[self] or nil
                 local isTurretAim = (refs.turretAimRemotes and refs.turretAimRemotes[self] ~= nil) or (rl == "turretaim" or rl == "aimturret")
+                local isFireTurret = (rl == "fireturret" or rl == "turretfire")
                 local isRegisterTurretHit = (rl == "registerturrethit" or rl == "turrethit" or rl:find("registerturrethit", 1, true) ~= nil)
                 local isRocketHit = (rHitTag ~= nil) or (rl == "rocketbullethit" or rl == "rockethit" or rl == "hitrocket" or rl == "exploderocket" or rl == "missilehit")
                 local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rWireTag ~= nil) or (rl:find("wirepos", 1, true) ~= nil)
@@ -7099,6 +7178,40 @@ local function enableLegacyRocketMetamethodHook()
                         args[1] = guidePt
                         RocketProxyStats.turretAimRedirs += 1
                         modified = true
+                    end
+                -- 3a. Direct FireTurret:FireServer(veh, turret, smokePart, v4, v5, v6) Redirect (ALL Vehicles + Dual Barrels + C-RAM!)
+                elseif isFireTurret and (refs.autoTurret or refs.silentAim) and refs.vehActive and nArgs >= 4 then
+                    local aimPt = (refs.wallbang and refs.targetPos) or refs.exactAimPos or refs.aimPos
+                    if typeof(aimPt) == "Vector3" and aimPt.Magnitude > 1 then
+                        local smokeInst = args[3]
+                        local fireOrigin = refs.rocketOrigin
+                        if typeof(smokeInst) == "Instance" then
+                            local okSp, spPos = pcall(function() return smokeInst.Position end)
+                            if okSp and typeof(spPos) == "Vector3" then fireOrigin = spPos end
+                        end
+                        local delta = aimPt - fireOrigin
+                        local mag = delta.Magnitude
+                        if mag > 0.001 then
+                            local unitDir = delta / mag
+                            local changedAny = false
+                            for i = 4, M.min(nArgs, 7) do
+                                local v = args[i]
+                                if typeof(v) == "Vector3" then
+                                    local vm = v.Magnitude
+                                    if vm > 0.01 and vm <= 2.5 then
+                                        args[i] = unitDir * vm
+                                        changedAny = true
+                                    elseif vm > 5 and (v - fireOrigin).Magnitude > 15 then
+                                        args[i] = aimPt
+                                        changedAny = true
+                                    end
+                                end
+                            end
+                            if changedAny then
+                                RocketProxyStats.turretFireRedirs += 1
+                                modified = true
+                            end
+                        end
                     end
                 -- 3b. 100% Accurate RocketBulletHit Snap-On-Target (guarantees guided missiles NEVER miss!)
                 elseif isRocketHit and allowRocketRedir and nArgs >= 2 then
@@ -7261,19 +7374,40 @@ local function enableLegacyRocketMetamethodHook()
                 return oldNc(self, table.unpack(args, 1, nArgs))
             end
             return oldNc(self, ...)
-        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.overHub and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
-            local x, y = ...
-            if type(x) == "number" and type(y) == "number" then
-                local dx1, dy1 = x - refs.scX, y - refs.scY
-                local dx2, dy2 = x - refs.vpX, y - refs.vpY
-                local dx3, dy3 = x - refs.mrX, y - refs.mrY
-                local dx4, dy4 = x - refs.miX, y - refs.miY
-                if (dx1 * dx1 + dy1 * dy1) <= 32400 or (dx2 * dx2 + dy2 * dy2) <= 32400 or (dx3 * dx3 + dy3 * dy3) <= 32400 or (dx4 * dx4 + dy4 * dy4) <= 32400 then
+        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
+            local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+            local delta = aimPt - refs.camPos
+            local mag = delta.Magnitude
+            if mag > 0.001 then
+                RocketProxyStats.vpRedirs += 1
+                return Ray.new(refs.camPos, delta / mag)
+            end
+        elseif method == "Raycast" and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.textBoxFocused and rawequal(self, workspace) then
+            local rOrig, rDir, rParams = ...
+            if typeof(rOrig) == "Vector3" and typeof(rDir) == "Vector3" then
+                local rLen = rDir.Magnitude
+                if rLen >= 150 and (rOrig - refs.camPos).Magnitude <= 6.0 and (rDir / rLen):Dot(refs.camLook) >= 0.65 then
                     local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
-                    local delta = aimPt - refs.camPos
-                    local mag = delta.Magnitude
-                    if mag > 0.001 then
-                        return Ray.new(refs.camPos, delta / mag)
+                    local delta = aimPt - rOrig
+                    local dMag = delta.Magnitude
+                    if dMag > 0.001 then
+                        RocketProxyStats.rayRedirs += 1
+                        if setnamecallmethod then setnamecallmethod(method) end
+                        local hitRes = oldNc(self, rOrig, (delta / dMag) * rLen, rParams)
+                        if hitRes then
+                            return hitRes
+                        end
+                        -- Open-sky fallback (jets/helis/drones/AC-130s): hit solid target part so Mobile turret snaps onto it!
+                        local tPos = refs.targetPos
+                        if typeof(tPos) == "Vector3" then
+                            local d2 = tPos - rOrig
+                            local m2 = d2.Magnitude
+                            if m2 > 0.001 then
+                                if setnamecallmethod then setnamecallmethod(method) end
+                                return oldNc(self, rOrig, (d2 / m2) * rLen, rParams)
+                            end
+                        end
+                        return nil
                     end
                 end
             end
@@ -7286,10 +7420,11 @@ local function enableLegacyRocketMetamethodHook()
     Env.__YUI_WT_IDX_HANDLER_V36 = function(oldIdx, self, k)
         local refs = Env.__YUI_WT_LIVE_REFS_V36
         if refs and refs.active and refs.autoTurret and refs.vehActive and refs.allowMouseAim
-            and not refs.overHub and not refs.textBoxFocused and not refs.purchaseOpen
+            and not refs.textBoxFocused and not refs.purchaseOpen
             and refs.localMouse and rawequal(self, refs.localMouse) then
             if k == "Target" then
                 if refs.targetPart and refs.targetPart.Parent then
+                    RocketProxyStats.mouseRedirs += 1
                     return refs.targetPart
                 end
                 return oldIdx(self, k)
@@ -7299,8 +7434,9 @@ local function enableLegacyRocketMetamethodHook()
             local mag = delta.Magnitude
             if mag > 0.001 then
                 local unit = delta / mag
+                RocketProxyStats.mouseRedirs += 1
                 if k == "Hit" then
-                    return CFrame.lookAt(aimPt - unit, aimPt)
+                    return CFrame.lookAt(aimPt, aimPt + unit)
                 elseif k == "Origin" then
                     return CFrame.lookAt(refs.camPos, aimPt)
                 else
@@ -7311,7 +7447,7 @@ local function enableLegacyRocketMetamethodHook()
         return oldIdx(self, k)
     end
 
-    if Env.__YUI_WT_MM_V36_HOOKED then
+    if Env.__YUI_WT_MM_V46_HOOKED then
         RocketProxyStats.legacyHooked = true
         return true
     end
@@ -7323,10 +7459,11 @@ local function enableLegacyRocketMetamethodHook()
         end
         local method = getnamecallmethod()
         if method ~= "InvokeServer" and method ~= "FireServer"
-            and method ~= "ViewportPointToRay" and method ~= "ScreenPointToRay" then
+            and method ~= "ViewportPointToRay" and method ~= "ScreenPointToRay"
+            and method ~= "Raycast" then
             return oldNc(self, ...)
         end
-        local h = Env.__YUI_WT_NC_HANDLER_V36
+        local h = Env.__YUI_WT_NC_HANDLER_V46
         if h then
             return h(oldNc, self, method, ...)
         end
@@ -7334,19 +7471,22 @@ local function enableLegacyRocketMetamethodHook()
     end)
 
     local oldIdx
-    oldIdx = safeHookMetamethod(game, "__index", function(self, k)
-        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target") then
+    if not Env.__YUI_WT_MM_V36_HOOKED then
+        oldIdx = safeHookMetamethod(game, "__index", function(self, k)
+            if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target") then
+                return oldIdx(self, k)
+            end
+            local h = Env.__YUI_WT_IDX_HANDLER_V36
+            if h then
+                return h(oldIdx, self, k)
+            end
             return oldIdx(self, k)
-        end
-        local h = Env.__YUI_WT_IDX_HANDLER_V36
-        if h then
-            return h(oldIdx, self, k)
-        end
-        return oldIdx(self, k)
-    end)
+        end)
+    end
 
-    if oldNc or oldIdx then
+    if oldNc or oldIdx or Env.__YUI_WT_MM_V36_HOOKED then
         Env.__YUI_WT_MM_V36_HOOKED = true
+        Env.__YUI_WT_MM_V46_HOOKED = true
         RocketProxyStats.legacyHooked = true
     end
     return (oldNc ~= nil or oldIdx ~= nil)
@@ -8107,6 +8247,7 @@ do
 
     local CATEGORY_COLORS = {
         AC130      = {fill = Color3.fromRGB(255, 90, 20),   outline = Color3.fromRGB(255, 245, 140)},
+        Drone      = {fill = Color3.fromRGB(175, 95, 255),  outline = Color3.fromRGB(235, 195, 255)},
         Submarine  = {fill = Color3.fromRGB(70, 145, 255),  outline = Color3.fromRGB(165, 220, 255)},
         Ship       = {fill = Color3.fromRGB(45, 210, 235),  outline = Color3.fromRGB(180, 250, 255)},
         Plane      = {fill = Color3.fromRGB(255, 165, 45),  outline = Color3.fromRGB(255, 230, 160)},
@@ -8122,7 +8263,8 @@ do
         if nl:find("sub", 1, true) then return "Submarine" end
         if nl:find("boat", 1, true) or nl:find("ship", 1, true) or nl:find("naval", 1, true) then return "Ship" end
         if nl:find("plane", 1, true) or nl:find("jet", 1, true) or nl:find("aircraft", 1, true) then return "Plane" end
-        if nl:find("heli", 1, true) or nl:find("drone", 1, true) then return "Helicopter" end
+        if nl:find("drone", 1, true) or nl:find("uav", 1, true) or nl == "rc workspace" then return "Drone" end
+        if nl:find("heli", 1, true) then return "Helicopter" end
         if nl:find("tank", 1, true) then return "Tank" end
         if nl:find("veh", 1, true) or nl:find("hover", 1, true) then return "Vehicle" end
         return "Other"
@@ -8186,6 +8328,7 @@ do
     local function refineVehicleCategory(model, folderCat)
         local ml = model.Name:lower()
         if isAC130Model(model) then return "AC130" end
+        if isDroneModel(model, folderCat) then return "Drone" end
         if ml:find("sub", 1, true) or ml:find("u-boat", 1, true) or ml:find("typhoon", 1, true) then return "Submarine" end
         if folderCat and folderCat ~= "Other" then return folderCat end
         if ml:find("heli", 1, true) or ml:find("apache", 1, true) or ml:find("chinook", 1, true) or ml:find("viper", 1, true) or ml:find("hind", 1, true) then return "Helicopter" end
@@ -11868,8 +12011,8 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🤖 AI Auto-Aim (100% Guided Missiles + All Turrets)",
-        "360° TurnSpeed Boost · Terminal Homing · RocketBulletHit Snap · Direct TurretAim",
+        "🤖 AI Auto-Aim (All Turrets + 100% Guided Missiles)",
+        "Mobile/PC Raycast + ViewportRay + Mouse + TurretAim + FireTurret + 360° Guided Missiles",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
@@ -11906,6 +12049,18 @@ local function buildPlainHubUI(onRefresh, onKill)
         function(v) Env.sneeky_lock_ac130 = v end,
         "Main",
         340
+    )
+
+    addToggleCard(
+        Pages["Main"],
+        10,
+        "🛸 Lock Drones & UAVs (Any Drone Type)",
+        "Silent Aim + Auto-Aim detect & lock all enemy Drones, UAVs, Recon, Bomb & FPV Drones",
+        "sneeky_lock_drones",
+        function() return Env.sneeky_lock_drones end,
+        function(v) Env.sneeky_lock_drones = v end,
+        "Main",
+        385
     )
 
     -- Farm Tab (Cash & Rebirth 1–10 Upgrades ONLY · Auto Base Collector TP · 100% Stop · $500K Auto Rebirth)
@@ -13187,6 +13342,7 @@ destroyAll = function()
     Env.__YUI_WT_LIVE_REFS_V15 = nil
     Env.__YUI_WT_LIVE_REFS_V36 = nil
     Env.__YUI_WT_NC_HANDLER_V36 = nil
+    Env.__YUI_WT_NC_HANDLER_V46 = nil
     Env.__YUI_WT_IDX_HANDLER_V36 = nil
     Env.__YUI_AC_HANDLER = nil
     Env.__YUI_ROCKET_HANDLER = nil
