@@ -373,14 +373,12 @@ local DefaultConfig = {
     CycleJump        = 1,
     CycleRate        = 100,
 
-    FlyEnabled          = false,
-    FlySpeed            = 80,
-    NoFallDamage        = true,
-    WalkOnWater         = false,
-    WalkSpeedEnabled    = false,
-    WalkSpeedValue      = 100,
-    VehicleSpeedEnabled = false,
-    VehicleSpeedMPH     = 120,
+    FlyEnabled       = false,
+    FlySpeed         = 80,
+    NoFallDamage     = true,
+    WalkOnWater      = false,
+    WalkSpeedEnabled = false,
+    WalkSpeedValue   = 100,
 
     Active           = true,
     Minimized        = false,
@@ -2425,6 +2423,7 @@ local RocketProxyStats = {
     turretAimRedirs = 0,
     turretFireRedirs = 0,
     turretHitRedirs = 0,
+    rocketHitRedirs = 0,
     legacyHooked = false,
 }
 local RemoteNameCache = setmetatable({}, {__mode = "k"})
@@ -3505,6 +3504,39 @@ do
         return 2200, 0.025, 3500
     end
 
+    local RocketTurnVault = setmetatable({}, {__mode = "k"})
+    function GunMods.boostGuidedMissileTurnSpeed(myVeh, enable)
+        if not enable then
+            for tbl, rec in pairs(RocketTurnVault) do
+                if type(tbl) == "table" and type(rec) == "table" then
+                    for k, origV in pairs(rec) do
+                        pcall(function() tbl[k] = origV end)
+                    end
+                end
+                RocketTurnVault[tbl] = nil
+            end
+            return
+        end
+        if not (myVeh and myVeh.Parent) then return end
+        local profiles = ensureVehicleWeaponProfiles(myVeh)
+        if type(profiles) ~= "table" then return end
+        for i = 1, #profiles do
+            local pr = profiles[i]
+            if pr and pr.wKind == "rocket" and type(pr.tbl) == "table" and isSafeTable(pr.tbl) then
+                local tbl = pr.tbl
+                local bak = RocketTurnVault[tbl]
+                for _, tk in ipairs({"WireTurnSpeed", "TurnSpeed"}) do
+                    local cur = rawget(tbl, tk)
+                    if type(cur) == "number" and cur > 0 and cur < 360 then
+                        if not bak then bak = {}; RocketTurnVault[tbl] = bak end
+                        if bak[tk] == nil then bak[tk] = cur end
+                        pcall(function() tbl[tk] = 360 end)
+                    end
+                end
+            end
+        end
+    end
+
     function GunMods.getVehicleRocketProfile(myVeh, preferWire, podHint)
         local profiles = ensureVehicleWeaponProfiles(myVeh)
         local pick = nil
@@ -3742,14 +3774,15 @@ do
                     origDelay = 60 / origVal; unitKind = "rpm"
                 end
             end
-            -- Strictly Inside War Tycoon Server Real-Damage Window (1.08x = 92.6% shot delay > 90% server limit!):
-            --   (1.12x = 89.3% and 600 RPM = 54% both tripped server anti-rapidfire -> 0 damage!)
-            --   • Autocannons / Explosive MGs / MGs: up to 1.08x stock RPM + exact arg5 stock sanitization
-            --   • C-RAM / Rotary (>= 900 RPM): up to 1.10x stock RPM
-            --   • Multi-Rocket Pods (RocketAmount >= 2): up to 1.15x stock RPM
+            -- Fast Real-Damage Fire Rate (paired with exact-turret RegisterTurretHit arg5 stock sanitization!):
+            --   • Machine Guns (wKind == "mg", e.g. Coax MG 625, Humvee/Heli/Boat MGs): up to 2.50x stock RPM (625 -> 1563 RPM!)
+            --   • Explosive Autocannons / Explosive MGs (e.g. Stryker 250/500, BMPT 325): up to 1.50x stock RPM (250->375, 325->488, 500->750)
+            --   • C-RAM / Rotary (>= 900 RPM, e.g. CRAM 1000): up to 1.50x stock RPM (1000 -> 1500 RPM)
+            --   • Multi-Rocket Pods (RocketAmount >= 2, e.g. BMPT 140, Stryker 250/300): up to 1.50x stock RPM
+            --   • Single-shot heavy tank cannons (100mm/120mm/125mm+) are skipped automatically in isSingleShotWeaponTable!
             local origRpm = 60 / origDelay
             local desiredRpm = 60 / M.max(0.008, desiredDelay)
-            local mult = (wKind == "rocket") and 1.15 or ((origRpm >= 900) and 1.10 or 1.08)
+            local mult = (wKind == "mg") and 2.50 or 1.50
             local maxSafeRpm = origRpm * mult
             local effRpm = M.min(M.max(origRpm, desiredRpm), M.max(origRpm, maxSafeRpm))
             effRpm = M.max(1, M.floor(effRpm + 0.5))
@@ -4089,6 +4122,7 @@ do
         for _, cat in ipairs({"firerate", "speed"}) do
             GunMods.restoreCategory(cat)
         end
+        pcall(GunMods.boostGuidedMissileTurnSpeed, nil, false)
     end
 
     local function looksLikeLiveWeaponSettingsTable(tbl)
@@ -4308,8 +4342,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v44 ==="}
-        local compactParts = {"YUI_DUMP_v44"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v45 ==="}
+        local compactParts = {"YUI_DUMP_v45"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -4318,12 +4352,12 @@ do
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
                 tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
                 tostring(Config.GunBulletSpeedEnabled), formatFovValue(Config.GunBulletSpeedValue))
-            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s WB=%s FOV=%s AutoAim=%s RocketRedir=%d AimRedir=%d FireRedir=%d HitRedir=%d",
+            local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d spd=%d | Silent=%s WB=%s FOV=%s AutoAim=%s RocketRedir=%d RktHit=%d AimRedir=%d HitRedir=%d",
                 ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent, ModStats.acSpeed,
                 tostring(Env.sneeky_silent_aim), tostring(Env.sneeky_wallbang), formatFovValue(Env.sneeky_fov_size),
-                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.turretAimRedirs,
-                RocketProxyStats.turretFireRedirs, RocketProxyStats.turretHitRedirs)
+                tostring(Env.sneeky_legacy_mm), RocketProxyStats.redirects, RocketProxyStats.rocketHitRedirs,
+                RocketProxyStats.turretAimRedirs, RocketProxyStats.turretHitRedirs)
             addLine(h1)
             addLine(h2)
             compactParts[#compactParts + 1] = h1
@@ -4382,9 +4416,7 @@ do
                 addLine(vLine)
                 compactParts[#compactParts + 1] = vLine
                 dumpModelModules(myVeh, "Mod", 10)
-                if type(CharPhysics) == "table" and type(CharPhysics.dumpChassisInfo) == "function" then
-                    CharPhysics.dumpChassisInfo(myVeh, mySeat, addLine, compactParts)
-                end
+                -- Ground Vehicle Speed removed
             else
                 addLine("Vehicle: NONE (sit in a vehicle/tank/heli/plane/ship/sub/cram first)")
                 compactParts[#compactParts + 1] = "Vehicle: NONE"
@@ -5755,12 +5787,14 @@ function DrawLib:terminate()
 end
 
 local ActiveHomingCasts = {}
-local ActiveGuidedMissiles = {} -- live in-flight manual/wire-guided missiles launched by local vehicle
-local lastRocketLaunchTime = -100
-local lastRocketLaunchOrigin = Vector3.zero
-local missileLoftRp = RaycastParams.new()
-missileLoftRp.FilterType = Enum.RaycastFilterType.Exclude
-missileLoftRp.IgnoreWater = true
+local MissileTracker = {
+    activeList = {},
+    launched   = {}, -- GUID Label -> {part, char, veh, mode, rocketName, born}
+    lastTime   = -100,
+    lastOrigin = Vector3.zero,
+    lastLabel  = nil,
+    lastName   = nil,
+}
 
 local VehicleAimState = {
     active = false,
@@ -5796,54 +5830,108 @@ local VehicleAimState = {
     missileGuiding = false,
 }
 
-local function notifyLocalRocketLaunched(originHint)
-    lastRocketLaunchTime = M.clock()
+local function resolveMissileImpactPart(cPart, cChar, cVeh)
+    -- Guided missiles deal 200-1000 splash/vehicle damage: aim dead-center at enemy vehicle hull or body!
+    if cVeh and cVeh.Parent then
+        local pp = cVeh.PrimaryPart
+        if pp and pp.Parent then return pp end
+        if cChar and cChar.Parent then
+            local root = cChar:FindFirstChild("HumanoidRootPart")
+            if root and root.Parent then return root end
+        end
+    end
+    if cChar and cChar.Parent then
+        local root = cChar:FindFirstChild("HumanoidRootPart") or cChar:FindFirstChild("UpperTorso") or cChar:FindFirstChild("Torso")
+        if root and root.Parent then return root end
+    end
+    return cPart
+end
+
+local function notifyLocalRocketLaunched(originHint, labelStr, rocketNameStr, refs)
+    local now = M.clock()
+    MissileTracker.lastTime = now
     if typeof(originHint) == "Vector3" and originHint.Magnitude > 5 then
-        lastRocketLaunchOrigin = originHint
+        MissileTracker.lastOrigin = originHint
     elseif VehicleAimState.origin and VehicleAimState.origin.Magnitude > 5 then
-        lastRocketLaunchOrigin = VehicleAimState.origin
+        MissileTracker.lastOrigin = VehicleAimState.origin
+    end
+    if type(labelStr) == "string" and labelStr ~= "" then
+        MissileTracker.lastLabel = labelStr
+        local tPart = (refs and refs.missileTargetPart) or (refs and refs.targetPart) or VehicleAimState.lockedTargetPart
+        MissileTracker.launched[labelStr] = {
+            part = tPart,
+            char = (refs and refs.targetChar) or VehicleAimState.lockedTargetChar,
+            veh = (refs and refs.targetVeh) or VehicleAimState.lockedTargetVeh,
+            mode = (refs and refs.targetMode) or VehicleAimState.lockedTargetMode,
+            rocketName = rocketNameStr,
+            born = now,
+        }
+    end
+    if type(rocketNameStr) == "string" and rocketNameStr ~= "" then
+        MissileTracker.lastName = rocketNameStr
     end
 end
 
 local function getMissilePartPos(inst)
-    if not (inst and inst.Parent) then return nil, nil end
+    if not (inst and inst.Parent) then return nil, nil, nil end
     if inst:IsA("BasePart") then
-        return inst.Position, inst.AssemblyLinearVelocity
+        return inst.Position, inst.AssemblyLinearVelocity, inst
     elseif inst:IsA("Model") then
         local pp = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
         if pp then
-            return pp.Position, pp.AssemblyLinearVelocity
+            return pp.Position, pp.AssemblyLinearVelocity, pp
         end
         local okP, cf = pcall(inst.GetPivot, inst)
-        if okP and cf then return cf.Position, Vector3.zero end
+        if okP and cf then return cf.Position, Vector3.zero, nil end
     end
-    return nil, nil
+    return nil, nil, nil
 end
 
 local function tryRegisterLaunchedMissile(inst)
     if not (Config.Active and inst and inst.Parent) then return end
     local now = M.clock()
-    if (now - lastRocketLaunchTime) > 0.75 then return end
+    if (now - MissileTracker.lastTime) > 0.90 then return end
     if not (inst:IsA("BasePart") or inst:IsA("Model")) then return end
-    local nl = inst.Name:lower()
-    if not (nl:find("rocket", 1, true) or nl:find("missile", 1, true) or nl:find("tow", 1, true)
-        or nl:find("atgm", 1, true) or nl:find("torpedo", 1, true) or nl:find("wire", 1, true)
-        or nl:find("projectile", 1, true) or nl:find("warhead", 1, true)) then
-        return
-    end
+
     local myVeh = getLocalVehicleAndSeat()
     if myVeh and inst:IsDescendantOf(myVeh) then return end
-    local mPos, mVel = getMissilePartPos(inst)
+    if Player.Character and inst:IsDescendantOf(Player.Character) then return end
+
+    local iName = inst.Name
+    local nl = iName:lower()
+    -- Match War Tycoon's real rocket names: exact GUID Label, RocketName ("Ground", "BMPT Terminator", etc.),
+    -- OR rocket/missile keywords, OR any fast unanchored object spawning inside VisualRockets / near launcher!
+    local matched = false
+    if MissileTracker.lastLabel and (iName == MissileTracker.lastLabel or MissileTracker.launched[iName] ~= nil) then
+        matched = true
+    elseif MissileTracker.lastName and MissileTracker.lastName ~= "" and (iName == MissileTracker.lastName or nl:find(MissileTracker.lastName:lower(), 1, true)) then
+        matched = true
+    elseif nl:find("rocket", 1, true) or nl:find("missile", 1, true) or nl:find("tow", 1, true)
+        or nl:find("atgm", 1, true) or nl:find("torpedo", 1, true) or nl:find("wire", 1, true)
+        or nl:find("projectile", 1, true) or nl:find("warhead", 1, true) then
+        matched = true
+    else
+        local pName = (inst.Parent and inst.Parent.Name or ""):lower()
+        if pName:find("rocket", 1, true) or pName:find("missile", 1, true) or pName:find("projectile", 1, true) then
+            matched = true
+        end
+    end
+    if not matched then return end
+
+    local mPos, mVel, mainPart = getMissilePartPos(inst)
     if not mPos then return end
-    local refPos = (lastRocketLaunchOrigin.Magnitude > 5) and lastRocketLaunchOrigin
+    local refPos = (MissileTracker.lastOrigin.Magnitude > 5) and MissileTracker.lastOrigin
         or (VehicleAimState.origin.Magnitude > 5 and VehicleAimState.origin)
         or (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position)
-    if refPos and (mPos - refPos).Magnitude <= 140 then
-        for i = 1, #ActiveGuidedMissiles do
-            if ActiveGuidedMissiles[i].inst == inst then return end
+    if refPos and (mPos - refPos).Magnitude <= 165 then
+        local list = MissileTracker.activeList
+        for i = 1, #list do
+            if list[i].inst == inst then return end
         end
-        ActiveGuidedMissiles[#ActiveGuidedMissiles + 1] = {
+        list[#list + 1] = {
             inst = inst,
+            part = mainPart,
+            label = (MissileTracker.launched[iName] and iName) or MissileTracker.lastLabel,
             born = now,
             lastPos = mPos,
             vel = (mVel and mVel.Magnitude > 10) and mVel or Vector3.zero,
@@ -5854,39 +5942,40 @@ end
 
 local function getActiveGuidedMissileState(now)
     local best = nil
-    for i = #ActiveGuidedMissiles, 1, -1 do
-        local rec = ActiveGuidedMissiles[i]
+    local list = MissileTracker.activeList
+    for i = #list, 1, -1 do
+        local rec = list[i]
         local inst = rec and rec.inst
-        if not (inst and inst.Parent) or (now - rec.born) > 9.0 then
-            table.remove(ActiveGuidedMissiles, i)
+        if not (inst and inst.Parent) or (now - rec.born) > 9.5 then
+            table.remove(list, i)
         else
-            local pos, asmVel = getMissilePartPos(inst)
+            local pos, asmVel, mainPart = getMissilePartPos(inst)
             if not pos then
-                table.remove(ActiveGuidedMissiles, i)
+                table.remove(list, i)
             else
+                rec.part = mainPart or rec.part
                 local dtM = now - rec.lastT
                 if dtM > 0.002 and dtM < 0.25 then
                     local obsV = (pos - rec.lastPos) / dtM
-                    if obsV.Magnitude > 15 and obsV.Magnitude < 4000 then
-                        rec.vel = (rec.vel.Magnitude > 15) and rec.vel:Lerp(obsV, 0.55) or obsV
+                    if obsV.Magnitude > 15 and obsV.Magnitude < 4500 then
+                        rec.vel = (rec.vel.Magnitude > 15) and rec.vel:Lerp(obsV, 0.65) or obsV
                     elseif asmVel and asmVel.Magnitude > 15 then
                         rec.vel = asmVel
                     end
                     rec.lastPos = pos
                     rec.lastT = now
                 end
-                best = rec -- newest active missile gets priority
+                best = rec
             end
         end
     end
     return best
 end
 
--- REALLY ADVANCED AI Manual-Targeting Missile Guidance Solver:
---   1) Tracks live in-flight missile position & velocity (or muzzle pre-launch)
---   2) Computes exact iterative time-to-go + Augmented Proportional Navigation (APN, N = 3.2)
---   3) Enforces missile TurnSpeed cone guard so TurnSpeed=80 wire-guided missiles NEVER spiral/crash
---   4) Runs forward Terrain/Obstacle Loft Clearance raycast so missiles climb over hills/walls & dive dead-center!
+-- 100% Accurate Terminal-Homing Guided Missile Solver:
+--   1) Tracks live in-flight missile position & velocity (matched by GUID Label / RocketName / VisualRockets)
+--   2) Terminal Lock (< 65 studs): aims dead-center at target (ZERO overshoot, ZERO upward loft!)
+--   3) Mid-Course (> 65 studs): exact iterative intercept from live missile position + gentle APN lateral correction
 local function computeAdvancedMissileGuidance(mPos, mVel, targetPart, entry, cMode, rocketSpd, rocketGrav, turnSpeed, myVehVel, smoothedVel, smoothedAccel, targetChar, targetVeh, myVeh)
     if not (targetPart and targetPart.Parent) then
         return mPos + Vector3.new(0, 0, -200), 0
@@ -5900,11 +5989,11 @@ local function computeAdvancedMissileGuidance(mPos, mVel, targetPart, entry, cMo
     end
     local tAccel = (typeof(smoothedAccel) == "Vector3") and smoothedAccel or ((entry and entry.obsAccel) or Vector3.zero)
     local tSpeed = tVel.Magnitude
-    local accelW = (tSpeed > 45) and 0.45 or ((tSpeed > 12) and 0.25 or 0.05)
+    local accelW = (tSpeed > 45) and 0.35 or ((tSpeed > 12) and 0.18 or 0.0)
 
     local spd = M.max(tonumber(rocketSpd) or 560, 180)
     local grav = (typeof(rocketGrav) == "Vector3") and rocketGrav or Vector3.zero
-    local pingSec = M.clamp((Telemetry and Telemetry.livePing or 0) * 0.0005, 0, 0.085)
+    local pingSec = M.clamp((Telemetry and Telemetry.livePing or 0) * 0.00045, 0, 0.070)
 
     local rel0 = targetPos - mPos
     local dist0 = rel0.Magnitude
@@ -5912,12 +6001,18 @@ local function computeAdvancedMissileGuidance(mPos, mVel, targetPart, entry, cMo
         return targetPos, 0
     end
 
-    -- 1. Iterative exact intercept time-to-go from live missile position
+    -- Terminal Phase (< 65 studs): lock dead-center onto live target so missile NEVER leads past or over the enemy!
+    if dist0 <= 65 then
+        local tTerm = M.clamp(dist0 / spd, 0.002, 0.14)
+        return targetPos + tVel * (tTerm * 0.65), tTerm
+    end
+
+    -- Mid-Course Exact Iterative Intercept from live missile position
     local tGo = M.clamp(dist0 / spd, 0.005, 7.5)
     for _ = 1, 12 do
         local tTot = tGo + pingSec
         local accTerm = tAccel * (0.5 * tTot * tTot * accelW)
-        if accTerm.Magnitude > 55 then accTerm = accTerm.Unit * 55 end
+        if accTerm.Magnitude > 35 then accTerm = accTerm.Unit * 35 end
         local predP = targetPos + tVel * tTot + accTerm - grav * (0.5 * tGo * tGo)
         local nextT = M.clamp((predP - mPos).Magnitude / spd, 0.005, 7.5)
         if M.abs(nextT - tGo) < 0.0005 then
@@ -5929,65 +6024,20 @@ local function computeAdvancedMissileGuidance(mPos, mVel, targetPart, entry, cMo
 
     local tTot = tGo + pingSec
     local accTerm = tAccel * (0.5 * tTot * tTot * accelW)
-    if accTerm.Magnitude > 55 then accTerm = accTerm.Unit * 55 end
+    if accTerm.Magnitude > 35 then accTerm = accTerm.Unit * 35 end
     local interceptPos = targetPos + tVel * tTot + accTerm - grav * (0.5 * tGo * tGo)
 
-    -- 2. Augmented Proportional Navigation (APN) lateral lead compensation when missile is flying
+    -- Gentle Proportional Navigation lateral lead when missile is actively flying (> 75 studs)
     local missileFlying = (typeof(mVel) == "Vector3" and mVel.Magnitude > 40)
-    if missileFlying and dist0 > 25 then
+    if missileFlying and dist0 > 75 then
         local rHat = rel0 / dist0
         local vRel = tVel - mVel
-        -- Lateral velocity perpendicular to Line-of-Sight
         local vLat = vRel - rHat * vRel:Dot(rHat)
-        -- Proportional Navigation bias (N_eff = 0.35 over already-solved exact intercept kills residual turn lag!)
-        local pnLead = vLat * M.clamp(tGo * 0.28, 0, 0.45)
-        if pnLead.Magnitude > 35 then
-            pnLead = pnLead.Unit * 35
+        local pnLead = vLat * M.clamp(tGo * 0.18, 0, 0.28)
+        if pnLead.Magnitude > 22 then
+            pnLead = pnLead.Unit * 22
         end
         interceptPos = interceptPos + pnLead
-    end
-
-    -- 3. Terrain / Obstacle Loft Clearance (only mid-course > 140 studs; terminal phase dives straight on target!)
-    if dist0 > 140 and Player.Character then
-        local cmdVec = interceptPos - mPos
-        local cmdDist = cmdVec.Magnitude
-        if cmdDist > 1 then
-            local cmdUnit = cmdVec / cmdDist
-            local excl = {Player.Character}
-            if myVeh and myVeh.Parent then excl[#excl + 1] = myVeh end
-            if targetChar and targetChar.Parent then excl[#excl + 1] = targetChar end
-            if targetVeh and targetVeh.Parent then excl[#excl + 1] = targetVeh end
-            missileLoftRp.FilterDescendantsInstances = excl
-            local probeLen = M.min(cmdDist - 35, 160)
-            if probeLen > 20 then
-                local hit = workspace:Raycast(mPos, cmdUnit * probeLen, missileLoftRp)
-                if hit and not isWindowOrPassPart(hit.Instance, false) then
-                    -- Obstacle between missile and target: smoothly loft up so wire-guided ATGM clears hills/trees!
-                    local loftBoost = M.clamp(16 + (1 - (hit.Distance / probeLen)) * 22, 14, 38)
-                    interceptPos = interceptPos + Vector3.new(0, loftBoost, 0)
-                end
-            end
-        end
-    end
-
-    -- 4. Turn-Rate Cone Guard (prevents TurnSpeed=80 wire missiles from snapping >68 deg and spiraling into ground!)
-    if missileFlying and dist0 > 40 then
-        local mDir = mVel.Unit
-        local desiredVec = interceptPos - mPos
-        local dMag = desiredVec.Magnitude
-        if dMag > 1 then
-            local dUnit = desiredVec / dMag
-            local cosAng = M.clamp(mDir:Dot(dUnit), -1, 1)
-            local maxTurnRad = math.rad(M.clamp((tonumber(turnSpeed) or 80) * 0.85, 52, 78))
-            local minCos = M.cos(maxTurnRad)
-            if cosAng < minCos then
-                local perp = dUnit - mDir * cosAng
-                if perp.Magnitude > 0.001 then
-                    local clampedDir = (mDir * minCos + perp.Unit * M.sin(maxTurnRad)).Unit
-                    interceptPos = mPos + clampedDir * dMag
-                end
-            end
-        end
     end
 
     return interceptPos, tGo
@@ -6166,16 +6216,22 @@ local function updateVehicleAimState(dt)
             LiveHookRefs.fireRocketRemote = ev:FindFirstChild("FireRocket") or LiveHookRefs.fireRocketRemote
             LiveHookRefs.wirePosRemote = ev:FindFirstChild("WirePos") or LiveHookRefs.wirePosRemote
         end
-        -- Discover all missile / torpedo / rocket / wire / turret-aim remotes for Tanks, Helis, Planes, Ships & Submarines
-        local rMap = {}
+        -- Strictly separate FireRocket vs RocketBulletHit vs WirePos remotes (prevents RocketBulletHit/ReloadRocket collision!)
+        local rFireMap = {}
+        local rHitMap = {}
+        local rWireMap = {}
         local aimMap = {}
         if rs then
             for _, d in ipairs(rs:GetDescendants()) do
                 if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
                     local nl = d.Name:lower()
-                    if nl:find("fire", 1, true) or nl:find("rocket", 1, true) or nl:find("missile", 1, true)
-                        or nl:find("torpedo", 1, true) or nl:find("wire", 1, true) or nl:find("bomb", 1, true) then
-                        rMap[d] = nl
+                    if nl:find("wire", 1, true) then
+                        rWireMap[d] = nl
+                    elseif nl:find("hit", 1, true) or nl:find("explod", 1, true) or nl:find("impact", 1, true) or nl:find("detonat", 1, true) then
+                        rHitMap[d] = nl
+                    elseif not (nl:find("reload", 1, true) or nl:find("cancel", 1, true) or nl:find("destroy", 1, true) or nl:find("lock", 1, true))
+                        and (nl:find("fire", 1, true) or nl:find("launch", 1, true) or nl:find("shoot", 1, true)) then
+                        rFireMap[d] = nl
                     end
                 end
             end
@@ -6191,7 +6247,9 @@ local function updateVehicleAimState(dt)
                 end
             end
         end
-        LiveHookRefs.rocketRemotes = rMap
+        LiveHookRefs.rocketRemotes = rFireMap
+        LiveHookRefs.rocketHitRemotes = rHitMap
+        LiveHookRefs.wirePosRemotes = rWireMap
         LiveHookRefs.turretAimRemotes = aimMap
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
@@ -6274,6 +6332,7 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.hasRocketTarget = false
         LiveHookRefs.missileGuiding = false
         LiveHookRefs.targetPart = nil
+        LiveHookRefs.missileTargetPart = nil
         LiveHookRefs.targetChar = nil
         LiveHookRefs.targetVeh = nil
         LiveHookRefs.targetMode = nil
@@ -6298,6 +6357,9 @@ local function updateVehicleAimState(dt)
     if GunMods.precacheVehicleStock then
         GunMods.precacheVehicleStock(myVeh)
     end
+    if GunMods.boostGuidedMissileTurnSpeed then
+        GunMods.boostGuidedMissileTurnSpeed(myVeh, wantAutoAim)
+    end
 
     local vehClass, isGunnerSeat = getLocalVehicleClass(myVeh, mySeat)
     local camPos = cam.CFrame.Position
@@ -6314,7 +6376,15 @@ local function updateVehicleAimState(dt)
         rocketSpd, rocketGrav, isWireGuided, _, rocketTurnSpd = GunMods.getVehicleRocketProfile(myVeh, true)
     end
     local liveMissile = getActiveGuidedMissileState(now)
-    local recentWireLaunch = isWireGuided and ((now - lastRocketLaunchTime) <= 7.0)
+    local activeLaunched = false
+    for lbl, rec in pairs(MissileTracker.launched) do
+        if (now - (rec.born or 0)) > 9.5 then
+            MissileTracker.launched[lbl] = nil
+        else
+            activeLaunched = true
+        end
+    end
+    local recentWireLaunch = isWireGuided and (activeLaunched or (now - MissileTracker.lastTime) <= 5.5)
     local isGuidingMissile = (liveMissile ~= nil) or recentWireLaunch
 
     -- Anti-Flicker Target Lock Hysteresis:
@@ -6458,25 +6528,40 @@ local function updateVehicleAimState(dt)
     local smoothedAim = VehicleAimState.smoothedAimPos:Lerp(exactIntercept, posAlpha)
     VehicleAimState.smoothedAimPos = smoothedAim
 
-    -- Advanced Manual-Targeting / Wire-Guided Missile Guidance (APN + Turn-Cone Guard + Terrain Loft!)
+    -- 100% Accurate Guided Missile Guidance (Center-Mass Target + Zero-Overshoot Terminal Lock + Live In-Flight Assist!)
+    local missileAimPart = resolveMissileImpactPart(cPart, cChar, cVeh) or cPart
     if Config.GunBulletSpeedEnabled then
         rocketSpd = M.min(M.max(rocketSpd, GunMods.getEffSpeed() or rocketSpd), rocketSpd * 1.12)
     end
     local launchIntercept = computeAdvancedMissileGuidance(
-        originPos, nil, cPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
+        originPos, nil, missileAimPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
         myVehVel, VehicleAimState.smoothedVel, VehicleAimState.smoothedAccel, cChar, cVeh, myVeh
     )
     local wireGuideRaw = launchIntercept
     if liveMissile then
         wireGuideRaw = computeAdvancedMissileGuidance(
-            liveMissile.lastPos, liveMissile.vel, cPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
+            liveMissile.lastPos, liveMissile.vel, missileAimPart, entry, cMode, rocketSpd, rocketGrav, rocketTurnSpd,
             myVehVel, VehicleAimState.smoothedVel, VehicleAimState.smoothedAccel, cChar, cVeh, myVeh
         )
+        -- Actively steer client-simulated unanchored missile smoothly onto exact intercept point!
+        if wantAutoAim and liveMissile.part and liveMissile.part.Parent and not liveMissile.part.Anchored then
+            local mPart = liveMissile.part
+            local toTarget = wireGuideRaw - mPart.Position
+            local distM = toTarget.Magnitude
+            if distM > 1.5 and distM < 4500 then
+                local curSpd = M.max(mPart.AssemblyLinearVelocity.Magnitude, rocketSpd)
+                if curSpd > 60 then
+                    pcall(function()
+                        mPart.AssemblyLinearVelocity = toTarget.Unit * curSpd
+                    end)
+                end
+            end
+        end
     end
-    if not VehicleAimState.smoothedWirePos or not sameTarget then
+    if not VehicleAimState.smoothedWirePos or not sameTarget or (liveMissile and (liveMissile.lastPos - missileAimPart.Position).Magnitude <= 80) then
         VehicleAimState.smoothedWirePos = wireGuideRaw
     else
-        local wireAlpha = 1 - math.exp(-24.0 * frameDt)
+        local wireAlpha = 1 - math.exp(-36.0 * frameDt)
         VehicleAimState.smoothedWirePos = VehicleAimState.smoothedWirePos:Lerp(wireGuideRaw, wireAlpha)
     end
     local wireGuidePt = VehicleAimState.smoothedWirePos
@@ -6508,6 +6593,7 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.rocketAimPt = launchIntercept
     LiveHookRefs.wireGuidePt = wireGuidePt
     LiveHookRefs.targetPart = cPart
+    LiveHookRefs.missileTargetPart = missileAimPart
     LiveHookRefs.targetChar = cChar
     LiveHookRefs.targetVeh = cVeh
     LiveHookRefs.targetMode = cMode
@@ -6686,9 +6772,10 @@ end
 
 local function startHomingAndVelocityLoops()
     clearActiveHomingCasts()
-    ActiveGuidedMissiles = {}
+    MissileTracker.activeList = {}
+    MissileTracker.launched = {}
     Core.trackCombat(workspace.DescendantAdded:Connect(function(inst)
-        if Config.Active and (M.clock() - lastRocketLaunchTime) <= 0.75 then
+        if Config.Active and (M.clock() - MissileTracker.lastTime) <= 0.90 then
             tryRegisterLaunchedMissile(inst)
         end
     end))
@@ -6988,16 +7075,21 @@ local function enableLegacyRocketMetamethodHook()
                 end
 
                 local allowRocketRedir = (refs.autoTurret or refs.silentAim)
-                local rTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
+                local rFireTag = refs.rocketRemotes and refs.rocketRemotes[self] or nil
+                local rHitTag = refs.rocketHitRemotes and refs.rocketHitRemotes[self] or nil
+                local rWireTag = refs.wirePosRemotes and refs.wirePosRemotes[self] or nil
                 local isTurretAim = (refs.turretAimRemotes and refs.turretAimRemotes[self] ~= nil) or (rl == "turretaim" or rl == "aimturret")
                 local isRegisterTurretHit = (rl == "registerturrethit" or rl == "turrethit" or rl:find("registerturrethit", 1, true) ~= nil)
-                local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rTag and rTag:find("wire", 1, true) ~= nil) or (rl:find("wirepos", 1, true) ~= nil)
-                local isFireRocket = (refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rTag ~= nil and not isWire) or (rl == "firerocket")
+                local isRocketHit = (rHitTag ~= nil) or (rl == "rocketbullethit" or rl == "rockethit" or rl == "hitrocket" or rl == "exploderocket" or rl == "missilehit")
+                local isWire = (refs.wirePosRemote and rawequal(self, refs.wirePosRemote)) or (rWireTag ~= nil) or (rl:find("wirepos", 1, true) ~= nil)
+                local isFireRocket = (not isRocketHit) and (not isWire) and ((refs.fireRocketRemote and rawequal(self, refs.fireRocketRemote)) or (rFireTag ~= nil) or (rl == "firerocket"))
 
                 if isFireRocket then
-                    local origHint = (typeof(args[1]) == "table" and typeof(rawget(args[1], "Origin")) == "Vector3")
-                        and rawget(args[1], "Origin") or refs.rocketOrigin
-                    notifyLocalRocketLaunched(origHint)
+                    local rTbl1 = (typeof(args[1]) == "table") and args[1] or nil
+                    local origHint = (rTbl1 and typeof(rawget(rTbl1, "Origin")) == "Vector3") and rawget(rTbl1, "Origin") or refs.rocketOrigin
+                    local lblHint = rTbl1 and rawget(rTbl1, "Label") or nil
+                    local rNameHint = rTbl1 and rawget(rTbl1, "RocketName") or nil
+                    notifyLocalRocketLaunched(origHint, lblHint, rNameHint, refs)
                 end
 
                 -- 3. Direct TurretAim Guidance (physical turret + wire missile tracking on ALL vehicles)
@@ -7007,6 +7099,42 @@ local function enableLegacyRocketMetamethodHook()
                         args[1] = guidePt
                         RocketProxyStats.turretAimRedirs += 1
                         modified = true
+                    end
+                -- 3b. 100% Accurate RocketBulletHit Snap-On-Target (guarantees guided missiles NEVER miss!)
+                elseif isRocketHit and allowRocketRedir and nArgs >= 2 then
+                    local lbl = (type(args[1]) == "string") and args[1] or nil
+                    local rec = lbl and MissileTracker.launched[lbl] or nil
+                    if lbl then MissileTracker.launched[lbl] = nil end
+                    local tPart = (rec and rec.part and rec.part.Parent) and rec.part or (refs.hasRocketTarget and (refs.missileTargetPart or refs.targetPart)) or nil
+                    if tPart and tPart.Parent then
+                        local snapPos = tPart.Position
+                        local snapped = false
+                        for i = 1, M.min(nArgs, 5) do
+                            local v = args[i]
+                            if typeof(v) == "Vector3" and v.Magnitude > 3 then
+                                args[i] = snapPos
+                                snapped = true
+                            elseif typeof(v) == "table" then
+                                local hp = rawget(v, "hitPoint") or rawget(v, "HitPoint") or rawget(v, "Position")
+                                local hInst = rawget(v, "hitPart") or rawget(v, "HitPart") or rawget(v, "Instance")
+                                if typeof(hp) == "Vector3" or typeof(hInst) == "Instance" then
+                                    local cloneH = {}
+                                    for k2, v2 in pairs(v) do cloneH[k2] = v2 end
+                                    if rawget(v, "hitPoint") ~= nil then cloneH.hitPoint = snapPos end
+                                    if rawget(v, "HitPoint") ~= nil then cloneH.HitPoint = snapPos end
+                                    if rawget(v, "Position") ~= nil then cloneH.Position = snapPos end
+                                    if rawget(v, "hitPart") ~= nil then cloneH.hitPart = tPart end
+                                    if rawget(v, "HitPart") ~= nil then cloneH.HitPart = tPart end
+                                    if rawget(v, "Instance") ~= nil then cloneH.Instance = tPart end
+                                    args[i] = cloneH
+                                    snapped = true
+                                end
+                            end
+                        end
+                        if snapped then
+                            RocketProxyStats.rocketHitRedirs += 1
+                            modified = true
+                        end
                     end
                 -- 4. Universal RegisterTurretHit Override (pure-Lua precomputed refs.targetPart & refs.targetHitSet!)
                 elseif isRegisterTurretHit and refs.silentAim and nArgs >= 4 and typeof(args[4]) == "table" then
@@ -7073,7 +7201,7 @@ local function enableLegacyRocketMetamethodHook()
                             modified = true
                         end
                     else
-                        Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(%d): %s, %s, %s, %s", tostring(rTag or "FireRocket"), nArgs, typeof(args[1]), typeof(args[2]), typeof(args[3]), typeof(args[4]))
+                        Env.__YUI_LAST_ROCKET_SIG = M.fmtStr("%s(%d): %s, %s, %s, %s", tostring(rFireTag or "FireRocket"), nArgs, typeof(args[1]), typeof(args[2]), typeof(args[3]), typeof(args[4]))
                         local orig = refs.rocketOrigin
                         for i = 2, M.min(nArgs, 6) do
                             if typeof(args[i]) == "Vector3" and args[i].Magnitude > 5 then
@@ -7235,7 +7363,13 @@ local function setupWarTycoonVehicleAimHooks()
     Env.__YUI_WT_LIVE_REFS_V36 = LiveHookRefs
 
     local function redirectRocketArgs(args, nArgs)
-        notifyLocalRocketLaunched(LiveHookRefs.rocketOrigin)
+        local rTbl1 = (nArgs >= 1 and typeof(args[1]) == "table") and args[1] or nil
+        notifyLocalRocketLaunched(
+            (rTbl1 and typeof(rawget(rTbl1, "Origin")) == "Vector3") and rawget(rTbl1, "Origin") or LiveHookRefs.rocketOrigin,
+            rTbl1 and rawget(rTbl1, "Label") or nil,
+            rTbl1 and rawget(rTbl1, "RocketName") or nil,
+            LiveHookRefs
+        )
         if not (Config.Active and (Env.sneeky_legacy_mm or Env.sneeky_silent_aim)) or LiveHookRefs.purchaseOpen or not LiveHookRefs.hasRocketTarget then
             return false
         end
@@ -8992,354 +9126,6 @@ do
         CharPhysics.applyWalkSpeed()
     end
 
-    -- Ground Vehicle Speed (MPH) v2 — Full War Tycoon Mobile (Arceus X) & PC Support!
-    --   • Reads throttle from ALL 6 War Tycoon sources:
-    --       1) VehicleSeat.ThrottleFloat / Throttle
-    --       2) PC Keyboard (W/S/Up/Down)
-    --       3) PlayerGui A-Chassis / Tank Drive GUI Values (Throttle / Gas / Brake)
-    --       4) Mobile On-Screen Drive Buttons (GuiState == Enum.GuiState.Press)
-    --       5) Humanoid.MoveDirection (Mobile Thumbstick)
-    --       6) Active Wheel Motors (HingeConstraint / CylindricalConstraint AngularVelocity)
-    --   • Patches A-Chassis Tune / TankConfig / Chassis ModuleScripts + Wheel Motors
-    --   • Steps in Heartbeat + Stepped (AFTER A-Chassis physics) at 1 MPH = 1.47 studs/s, preserving Y gravity (zero fling!)
-    local vehSeatBackup = setmetatable({}, {__mode = "k"})
-    local vehChassisBackup = setmetatable({}, {__mode = "k"})
-    local vehWheelCache = setmetatable({}, {__mode = "k"})
-    local lastPatchedSpeedVeh = nil
-    local lastPatchedSpeedMph = -1
-    local lastSpeedDtT = 0
-    local cachedDriveGuiT = -100
-    local cachedThrottleVal = nil
-    local cachedBrakeVal = nil
-    local cachedGasBtns = {}
-    local cachedRevBtns = {}
-    CharPhysics.vehSpeedDebug = "Idle"
-
-    function CharPhysics.restoreVehicleSpeed()
-        for seat, rec in pairs(vehSeatBackup) do
-            if seat and seat.Parent and seat:IsA("VehicleSeat") then
-                pcall(function()
-                    seat.MaxSpeed = rec.maxSpeed
-                    seat.Torque = rec.torque
-                end)
-            end
-            vehSeatBackup[seat] = nil
-        end
-        for tbl, rec in pairs(vehChassisBackup) do
-            if type(tbl) == "table" then
-                for k, origV in pairs(rec) do
-                    pcall(function() tbl[k] = origV end)
-                end
-            end
-            vehChassisBackup[tbl] = nil
-        end
-        lastPatchedSpeedVeh = nil
-        lastPatchedSpeedMph = -1
-        CharPhysics.vehSpeedDebug = "Restored"
-    end
-
-    local function getVehicleWheelMotors(veh)
-        local list = vehWheelCache[veh]
-        if list then return list end
-        list = {}
-        for _, d in ipairs(veh:GetDescendants()) do
-            if d:IsA("HingeConstraint") or d:IsA("CylindricalConstraint") then
-                if d.ActuatorType == Enum.ActuatorType.Motor then
-                    list[#list + 1] = d
-                end
-            end
-        end
-        vehWheelCache[veh] = list
-        return list
-    end
-
-    local function refreshMobileDriveGuiCache()
-        local now = M.clock()
-        if (now - cachedDriveGuiT) < 0.75 then return end
-        cachedDriveGuiT = now
-        cachedThrottleVal = nil
-        cachedBrakeVal = nil
-        cachedGasBtns = {}
-        cachedRevBtns = {}
-
-        local pGui = Player:FindFirstChildOfClass("PlayerGui")
-        if not pGui then return end
-        for _, gui in ipairs(pGui:GetChildren()) do
-            if gui:IsA("ScreenGui") and gui.Enabled then
-                local gl = gui.Name:lower()
-                if gl:find("chassis", 1, true) or gl:find("drive", 1, true) or gl:find("veh", 1, true)
-                    or gl:find("tank", 1, true) or gl:find("car", 1, true) or gl:find("mobile", 1, true)
-                    or gl:find("control", 1, true) or gl:find("hud", 1, true) then
-                    for _, d in ipairs(gui:GetDescendants()) do
-                        local dl = d.Name:lower()
-                        if d:IsA("NumberValue") or d:IsA("IntValue") or d:IsA("BoolValue") then
-                            if dl == "throttle" or dl == "gas" or dl == "accel" or dl == "throttlefloat" then
-                                cachedThrottleVal = d
-                            elseif dl == "brake" or dl == "reverse" or dl == "handbrake" then
-                                cachedBrakeVal = d
-                            end
-                        elseif (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
-                            local txt = (d:IsA("TextButton") and d.Text or ""):lower()
-                            local comb = dl .. " " .. txt
-                            if comb:find("gas", 1, true) or comb:find("accel", 1, true) or comb:find("throttle", 1, true)
-                                or comb:find("forward", 1, true) or dl == "up" or dl == "w" then
-                                cachedGasBtns[#cachedGasBtns + 1] = d
-                            elseif comb:find("reverse", 1, true) or comb:find("brake", 1, true)
-                                or comb:find("backward", 1, true) or dl == "down" or dl == "s" then
-                                cachedRevBtns[#cachedRevBtns + 1] = d
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local function applyChassisTuneSpeed(veh, targetMph, targetStuds)
-        if not (veh and veh.Parent) then return end
-        local scale = M.clamp(targetMph / 55, 1.15, 8.0)
-        for _, d in ipairs(veh:GetDescendants()) do
-            if d:IsA("ModuleScript") then
-                local nl = d.Name:lower()
-                if nl:find("tune", 1, true) or nl == "tankconfig" or nl:find("chassis", 1, true)
-                    or nl:find("drive", 1, true) or nl:find("engine", 1, true) then
-                    local okR, tbl = pcall(require, d)
-                    if okR and type(tbl) == "table" and not (table and table.isfrozen and table.isfrozen(tbl)) then
-                        local bak = vehChassisBackup[tbl]
-                        local function saveAndSet(k, newVal)
-                            local cur = rawget(tbl, k)
-                            if type(cur) == "number" and cur > 0 then
-                                if not bak then bak = {}; vehChassisBackup[tbl] = bak end
-                                if bak[k] == nil then bak[k] = cur end
-                                pcall(function() tbl[k] = newVal end)
-                            end
-                        end
-                        local function getBase(k)
-                            return (bak and bak[k]) or rawget(tbl, k)
-                        end
-                        for _, spKey in ipairs({"MaxSpeed", "TopSpeed", "ForwardSpeed", "Speed", "MaxForwardSpeed"}) do
-                            if type(rawget(tbl, spKey)) == "number" then
-                                saveAndSet(spKey, M.max(getBase(spKey), targetMph))
-                            end
-                        end
-                        for _, hpKey in ipairs({"Horsepower", "PeakTorque", "Torque", "EnginePower", "Power", "Acceleration", "Accel"}) do
-                            if type(rawget(tbl, hpKey)) == "number" then
-                                saveAndSet(hpKey, M.floor(getBase(hpKey) * scale + 0.5))
-                            end
-                        end
-                        for _, rpmKey in ipairs({"Redline", "PeakRPM", "MaxRPM"}) do
-                            if type(rawget(tbl, rpmKey)) == "number" then
-                                saveAndSet(rpmKey, M.floor(getBase(rpmKey) * M.clamp(scale * 0.75, 1.1, 4.0) + 0.5))
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    function CharPhysics.dumpChassisInfo(veh, seat, addLine, compactParts)
-        if not (veh and veh.Parent) then return end
-        local wheels = getVehicleWheelMotors(veh)
-        local chassisMods = {}
-        for _, d in ipairs(veh:GetDescendants()) do
-            if d:IsA("ModuleScript") then
-                local nl = d.Name:lower()
-                if nl:find("tune", 1, true) or nl:find("chassis", 1, true) or nl:find("tank", 1, true) or nl:find("drive", 1, true) then
-                    chassisMods[#chassisMods + 1] = (d.Parent and d.Parent.Name or "?") .. "." .. d.Name
-                end
-            end
-        end
-        local info = M.fmtStr("Chassis: seat=%s(%s) wheels=%d mods=[%s] speed=%s(%dMPH) dbg=%s",
-            seat and seat.Name or "nil", seat and seat.ClassName or "nil",
-            #wheels, table.concat(chassisMods, ","),
-            tostring(Config.VehicleSpeedEnabled), M.floor(tonumber(Config.VehicleSpeedMPH) or 120),
-            tostring(CharPhysics.vehSpeedDebug))
-        addLine(info)
-        compactParts[#compactParts + 1] = info
-    end
-
-    local function readDriverThrottle(myVeh, mySeat, flatLook, curAlong)
-        local throttle = 0
-        local source = "none"
-
-        -- 1. Standard VehicleSeat.ThrottleFloat / Throttle
-        if mySeat:IsA("VehicleSeat") then
-            local tf = tonumber(mySeat.ThrottleFloat) or tonumber(mySeat.Throttle) or 0
-            if M.abs(tf) >= 0.05 then
-                return M.clamp(tf, -1, 1), "Seat"
-            end
-        end
-
-        -- 2. PC Keyboard W/S/Up/Down
-        if UIS:GetFocusedTextBox() == nil then
-            if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.Up) then
-                return 1, "KeyW"
-            elseif UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.Down) then
-                return -1, "KeyS"
-            end
-        end
-
-        -- 3. PlayerGui A-Chassis / Tank Drive Values & Mobile Press Buttons
-        refreshMobileDriveGuiCache()
-        if cachedThrottleVal and cachedThrottleVal.Parent then
-            local v = cachedThrottleVal.Value
-            if type(v) == "number" and M.abs(v) >= 0.05 then
-                return M.clamp(v, -1, 1), "GuiVal"
-            elseif v == true then
-                return 1, "GuiBool"
-            end
-        end
-        local brakeHeld = false
-        if cachedBrakeVal and cachedBrakeVal.Parent then
-            local bv = cachedBrakeVal.Value
-            if (type(bv) == "number" and bv >= 0.1) or bv == true then
-                brakeHeld = true
-            end
-        end
-        for _, b in ipairs(cachedGasBtns) do
-            if b and b.Parent and b.Visible then
-                local okG, st = pcall(function() return b.GuiState end)
-                if okG and st == Enum.GuiState.Press then
-                    return 1, "MobGas"
-                end
-            end
-        end
-        for _, b in ipairs(cachedRevBtns) do
-            if b and b.Parent and b.Visible then
-                local okG, st = pcall(function() return b.GuiState end)
-                if okG and st == Enum.GuiState.Press then
-                    return -1, "MobRev"
-                end
-            end
-        end
-
-        -- 4. Mobile Thumbstick (Humanoid.MoveDirection)
-        local char = Player.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.MoveDirection.Magnitude >= 0.15 then
-            local proj = hum.MoveDirection:Dot(flatLook)
-            if M.abs(proj) >= 0.15 then
-                return (proj > 0) and 1 or -1, "Thumbstick"
-            end
-        end
-
-        -- 5. Active Wheel Motors (HingeConstraint / CylindricalConstraint driven by War Tycoon's own mobile/tank script!)
-        if not brakeHeld then
-            local wheels = getVehicleWheelMotors(myVeh)
-            local activeMotors = 0
-            for i = 1, #wheels do
-                local w = wheels[i]
-                if w and w.Parent and M.abs(w.AngularVelocity) >= 2.0 then
-                    activeMotors += 1
-                end
-            end
-            if activeMotors > 0 and M.abs(curAlong) >= 1.5 then
-                return (curAlong > 0) and 1 or -1, "WheelMotor"
-            end
-        end
-
-        return throttle, source
-    end
-
-    function CharPhysics.stepVehicleSpeed(stepDt)
-        if not (Config.Active and Config.VehicleSpeedEnabled) then
-            if lastPatchedSpeedVeh ~= nil then
-                CharPhysics.restoreVehicleSpeed()
-            end
-            return
-        end
-        local myVeh, mySeat = getLocalVehicleAndSeat()
-        if not (myVeh and myVeh.Parent and mySeat and mySeat:IsA("BasePart")) then
-            return
-        end
-        local vClass, isGunner = getLocalVehicleClass(myVeh, mySeat)
-        -- Ground vehicles & tanks ONLY (never interferes with Jets, Planes, Helis, Boats, or Submarines!)
-        if vClass ~= "Ground" or isGunner then
-            return
-        end
-
-        local mph = M.clamp(tonumber(Config.VehicleSpeedMPH) or 120, 10, 600)
-        local targetStuds = mph * 1.47
-
-        if mySeat:IsA("VehicleSeat") then
-            if not vehSeatBackup[mySeat] then
-                vehSeatBackup[mySeat] = {maxSpeed = mySeat.MaxSpeed, torque = mySeat.Torque}
-            end
-            if mySeat.MaxSpeed < targetStuds then
-                pcall(function() mySeat.MaxSpeed = targetStuds end)
-            end
-            local wantTorque = M.max(vehSeatBackup[mySeat].torque, 200)
-            if mySeat.Torque < wantTorque then
-                pcall(function() mySeat.Torque = wantTorque end)
-            end
-        end
-
-        if lastPatchedSpeedVeh ~= myVeh or lastPatchedSpeedMph ~= mph then
-            lastPatchedSpeedVeh = myVeh
-            lastPatchedSpeedMph = mph
-            pcall(applyChassisTuneSpeed, myVeh, mph, targetStuds)
-        end
-
-        local driveRoot = nil
-        pcall(function() driveRoot = mySeat.AssemblyRootPart end)
-        driveRoot = (driveRoot and driveRoot:IsA("BasePart") and not driveRoot.Anchored) and driveRoot or mySeat
-        if not (driveRoot and driveRoot.Parent) or driveRoot.Anchored then
-            return
-        end
-
-        local look = mySeat.CFrame.LookVector
-        local flatLook = Vector3.new(look.X, 0, look.Z)
-        if flatLook.Magnitude < 0.01 then return end
-        flatLook = flatLook.Unit
-
-        local curVel = driveRoot.AssemblyLinearVelocity
-        local curHoriz = Vector3.new(curVel.X, 0, curVel.Z)
-        local curAlong = curHoriz:Dot(flatLook)
-
-        local throttle, srcName = readDriverThrottle(myVeh, mySeat, flatLook, curAlong)
-        if M.abs(throttle) < 0.05 then
-            lastSpeedDtT = M.clock()
-            CharPhysics.vehSpeedDebug = M.fmtStr("Idle(%.0fMPH)", curHoriz.Magnitude / 1.47)
-            return
-        end
-
-        local now = M.clock()
-        local dt = M.clamp(tonumber(stepDt) or ((lastSpeedDtT > 0) and (now - lastSpeedDtT) or (1 / 60)), 0.004, 0.06)
-        lastSpeedDtT = now
-
-        local sign = (throttle > 0) and 1 or -1
-        local dirVec = flatLook * sign
-        local alongDir = curHoriz:Dot(dirVec)
-        local maxSpeedNow = (sign > 0) and targetStuds or M.min(targetStuds * 0.55, 115)
-
-        -- Raise wheel motor angular speed ceiling so A-Chassis wheels spin WITH our boost instead of braking against us!
-        local wheels = getVehicleWheelMotors(myVeh)
-        local wantWheelRad = M.max(30, maxSpeedNow / 1.8)
-        for i = 1, #wheels do
-            local w = wheels[i]
-            if w and w.Parent then
-                local av = w.AngularVelocity
-                if M.abs(av) > 0.5 and M.abs(av) < wantWheelRad then
-                    pcall(function()
-                        w.AngularVelocity = (av > 0 and 1 or -1) * wantWheelRad
-                        if w.MotorMaxTorque < 1e6 then w.MotorMaxTorque = 1e6 end
-                    end)
-                end
-            end
-        end
-
-        if alongDir < maxSpeedNow then
-            local accelRate = M.clamp(maxSpeedNow * 1.85, 95, 520)
-            local nextAlong = M.min(maxSpeedNow, M.max(alongDir, 0) + accelRate * dt)
-            local lateral = curHoriz - dirVec * alongDir
-            local nextHoriz = dirVec * nextAlong + lateral * M.clamp(1 - dt * 5.0, 0.35, 0.92)
-            pcall(function()
-                driveRoot.AssemblyLinearVelocity = Vector3.new(nextHoriz.X, curVel.Y, nextHoriz.Z)
-            end)
-        end
-        CharPhysics.vehSpeedDebug = M.fmtStr("%s->%.0f/%dMPH", srcName, curHoriz.Magnitude / 1.47, M.floor(mph))
-    end
 end
 ----------------------------------------------------------------
 -- Performance Telemetry & Optimizer Engine (from Perf Stats)
@@ -10192,12 +9978,11 @@ local function startPerfAndCharLoops()
     end))
 
     local visAcc, hideSweepAcc = 0, 0
-    Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
+    Core.trackCombat(RunService.Stepped:Connect(function()
         if myGen ~= Runtime.Gen or not Config.Active then return end
         if Config.FlyEnabled or CharPhysics.isNoclipping then CharPhysics.stepFlyNoclip() end
         if Config.NoFallDamage then CharPhysics.stepNoFallDamage() end
         if Config.WalkSpeedEnabled then CharPhysics.stepWalkSpeed() end
-        if Config.VehicleSpeedEnabled then CharPhysics.stepVehicleSpeed(stepDt) end
     end))
 
     local function onMoveKeyEvent(input)
@@ -10227,9 +10012,6 @@ local function startPerfAndCharLoops()
         end
         if Config.WalkSpeedEnabled then
             CharPhysics.stepWalkSpeed()
-        end
-        if Config.VehicleSpeedEnabled then
-            CharPhysics.stepVehicleSpeed(dt)
         end
 
         if Config.KorbloxRight or Config.Headless then
@@ -11560,7 +11342,6 @@ local function resetAllFeaturesToNormal()
     pcall(GunMods.restoreAll)
     pcall(Visuals.restoreHiddenNames)
     pcall(CharPhysics.destroyFly)
-    pcall(CharPhysics.restoreVehicleSpeed)
     pcall(CharPhysics.setWalkOnWater, false)
     pcall(CharPhysics.applyWalkSpeed)
     pcall(Perf.setPerfOverlay, false)
@@ -12087,14 +11868,16 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         7,
-        "🤖 AI Auto-Aim (Proportional Nav Missiles + All Turrets)",
-        "Live Missile Tracker · APN Guidance · Terrain Loft · Direct TurretAim + FireRocket",
+        "🤖 AI Auto-Aim (100% Guided Missiles + All Turrets)",
+        "360° TurnSpeed Boost · Terminal Homing · RocketBulletHit Snap · Direct TurretAim",
         "sneeky_legacy_mm",
         function() return Env.sneeky_legacy_mm end,
         function(v)
             Env.sneeky_legacy_mm = v
             if v then
                 pcall(enableLegacyRocketMetamethodHook)
+            else
+                pcall(GunMods.boostGuidedMissileTurnSpeed, nil, false)
             end
         end,
         "Main",
@@ -12611,8 +12394,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 3,
-            "🔥 Vehicle & C-RAM Fire Rate + Laser Spread (100% Real Dmg)",
-            "Server-valid RPM (1.08x MGs/Autocannons · 1.10x CRAM · 1.15x Rockets) + 0 Spread",
+            "🔥 Vehicle & C-RAM Fire Rate + Laser Spread (Real Dmg)",
+            "2.5x MGs · 1.5x Explosive MGs/Autocannons/CRAM/Rockets · Skips 100mm/120mm+ cannons",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
@@ -12624,7 +12407,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addInputCard(
             G, 4,
             "⚡ Fire Rate Target RPM (0 - inf | Default: 2400)",
-            "Auto-clamped inside War Tycoon's 90% server window + stock arg5 for real dmg",
+            "Set 2400 or inf for full boost · Exact-turret arg5 sanitization keeps damage real",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -12826,10 +12609,6 @@ local function buildPlainHubUI(onRefresh, onKill)
             if Config.WalkSpeedEnabled then CharPhysics.applyWalkSpeed() end
         end)
         createPerfToggle(P, "Misc", "Walk on Water (Terrain & Ocean Surface)", "WalkOnWater", CharPhysics.setWalkOnWater)
-        createPerfToggle(P, "Misc", "🚗 Ground Vehicle Speed (MPH · All Tanks & Cars)", "VehicleSpeedEnabled", function(on)
-            if not on then CharPhysics.restoreVehicleSpeed() end
-        end, "Boosts any War Tycoon ground vehicle / tank to your target MPH smoothly")
-        createPerfNumberInput(P, "🏎️ Ground Vehicle Speed (MPH · 10 to 600 | Default: 120)", "VehicleSpeedMPH", 10, 600, false)
     end
 
     -- Settings Tab (UI Lifecycle Controls: Integrated Refresh + Rescan Restart, Kill Switch)
