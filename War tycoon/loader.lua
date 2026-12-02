@@ -4207,8 +4207,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v39 ==="}
-        local compactParts = {"YUI_DUMP_v39"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v40 ==="}
+        local compactParts = {"YUI_DUMP_v40"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -9762,11 +9762,11 @@ local function startPerfAndCharLoops()
 end
 
 ----------------------------------------------------------------
--- War Tycoon Auto Farm Module v2
---   • Cash & Rebirth Upgrades ONLY (Strictly skips Task / Mission / Operation / Gamepass / Robux / Medals / Special)
---   • Base Money Collector Teleport w/ Smart Cooldown (Main Base Essentials Only — NEVER Bunker!)
---   • Stops Auto Upgrade at 100% Base Completion
---   • Auto Rebirth (Automatically pays $500K Cash at 100% Base Completion)
+-- War Tycoon Auto Farm Module v3
+--   • STRICT Cash & Rebirth Upgrades ONLY (Blocks Invite Friends, Spin/Wheel, Task/Operation/Mission, Gamepass/Robux, Medals, Free Rewards)
+--   • Reliable Physical Pad Touch + Dwell-Confirm + Multi-Limb FTI (Fixes Missed/Unclicked Buttons!)
+--   • Auto Collect Base Money on Cooldown whenever Cash isn't enough for Next Upgrade (Main Base Only — NEVER Bunker!)
+--   • Auto-Stops Upgrade Base at 100% Completion + $500K Auto Rebirth
 ----------------------------------------------------------------
 local FarmModule = {
     statusText       = "Idle — Enable Auto Collect, Auto Upgrade or Auto Rebirth",
@@ -9808,12 +9808,29 @@ do
             or nil
     end
 
+    local function getFireClickFn()
+        return (type(fireclickdetector) == "function" and fireclickdetector)
+            or (type(Env) == "table" and type(Env.fireclickdetector) == "function" and Env.fireclickdetector)
+            or nil
+    end
+
+    local function getFirePromptFn()
+        return (type(fireproximityprompt) == "function" and fireproximityprompt)
+            or (type(Env) == "table" and type(Env.fireproximityprompt) == "function" and Env.fireproximityprompt)
+            or nil
+    end
+
+    local function stripRichText(s)
+        if type(s) ~= "string" then return "" end
+        return s:gsub("<[^>]+>", " ")
+    end
+
     local function parseCurrencyNumber(raw)
         if type(raw) == "number" then
             return (raw == raw and raw >= 0) and raw or nil
         end
         if type(raw) ~= "string" then return nil end
-        local cleaned = raw:gsub("[%$,]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local cleaned = stripRichText(raw):gsub("[%$,]", ""):gsub("^%s+", ""):gsub("%s+$", "")
         if cleaned == "" then return nil end
         local p = Core.parseSmartInput(cleaned)
         if p and not p.invalid and not p.isNaN and not p.isInf then
@@ -9875,15 +9892,20 @@ do
         end)
 
         if tycoon and tycoon.Parent then
-            for _, name in ipairs({"CurrencyToCollect", "CashToCollect", "MoneyToCollect", "UncollectedCash"}) do
-                local obj = tycoon:FindFirstChild(name)
-                if obj and obj:IsA("ValueBase") then
-                    local v = parseCurrencyNumber(obj.Value)
-                    if v and v > uncollected then uncollected = v end
+            local function checkUncolIn(box)
+                if not box then return end
+                for _, name in ipairs({"CurrencyToCollect", "CashToCollect", "MoneyToCollect", "UncollectedCash", "Cash"}) do
+                    local obj = box:FindFirstChild(name)
+                    if obj and obj:IsA("ValueBase") then
+                        local v = parseCurrencyNumber(obj.Value)
+                        if v and v > uncollected then uncollected = v end
+                    end
                 end
+                local attrU = parseCurrencyNumber(box:GetAttribute("CurrencyToCollect") or box:GetAttribute("CashToCollect"))
+                if attrU and attrU > uncollected then uncollected = attrU end
             end
-            local attrU = parseCurrencyNumber(tycoon:GetAttribute("CurrencyToCollect") or tycoon:GetAttribute("CashToCollect"))
-            if attrU and attrU > uncollected then uncollected = attrU end
+            checkUncolIn(tycoon)
+            checkUncolIn(tycoon:FindFirstChild("Essentials"))
         end
 
         FarmModule.cachedCash = cash
@@ -9977,8 +9999,65 @@ do
         return bestPart
     end
 
-    -- Pure Teleport Pad Touch (no broken gamepass remote collect!)
-    local function teleportAndTouchPad(hrp, pad, returnAfter)
+    local function collectTouchPartsIn(rootInst, fallbackPad)
+        local parts, seen = {}, {}
+        local function addP(p)
+            if p and p:IsA("BasePart") and p.Parent and not seen[p] then
+                seen[p] = true
+                parts[#parts + 1] = p
+            end
+        end
+        if rootInst and rootInst.Parent then
+            if rootInst:IsA("BasePart") and (rootInst:FindFirstChildOfClass("TouchTransmitter") or rootInst:FindFirstChild("TouchInterest")) then
+                addP(rootInst)
+            end
+            for _, d in ipairs(rootInst:GetDescendants()) do
+                if d:IsA("BasePart") and (d:FindFirstChildOfClass("TouchTransmitter") or d:FindFirstChild("TouchInterest")) then
+                    addP(d)
+                end
+            end
+        end
+        if #parts == 0 and fallbackPad then
+            addP(fallbackPad)
+        end
+        return parts
+    end
+
+    local function pulseTouchInterest(char, hrp, touchParts)
+        local fti = getFireTouchFn()
+        if not fti then return end
+        local touchers = {hrp}
+        for _, limbName in ipairs({"RightFoot", "LeftFoot", "LowerTorso", "Torso", "Right Leg"}) do
+            local limb = char and char:FindFirstChild(limbName)
+            if limb and limb:IsA("BasePart") then
+                touchers[#touchers + 1] = limb
+                if #touchers >= 3 then break end
+            end
+        end
+        for _, tp in ipairs(touchParts) do
+            if tp and tp.Parent then
+                for _, limb in ipairs(touchers) do
+                    if limb and limb.Parent then
+                        pcall(fti, limb, tp, 0)
+                    end
+                end
+            end
+        end
+        task.wait(0.04)
+        for _, tp in ipairs(touchParts) do
+            if tp and tp.Parent then
+                for _, limb in ipairs(touchers) do
+                    if limb and limb.Parent then
+                        pcall(fti, limb, tp, 1)
+                    end
+                end
+            end
+        end
+    end
+
+    -- Reliable Physical Teleport + Overlap Dwell + Wiggle + Confirm Loop
+    -- Ensures server physics ALWAYS registers the touch even on high ping or without firetouchinterest!
+    local function reliableTeleportAndPress(hrp, pad, rootModel, returnAfter, confirmFn, maxDwellSec)
         if not (hrp and hrp.Parent and pad and pad.Parent) then
             return false, "NoPart"
         end
@@ -9987,22 +10066,68 @@ do
         if hum and hum.SeatPart then
             return false, "InVehicle"
         end
+        if hum and hum.Sit then
+            pcall(function() hum.Sit = false end)
+        end
 
+        local touchParts = collectTouchPartsIn(rootModel or pad, pad)
+        local primaryPad = touchParts[1] or pad
         local prevCF = hrp.CFrame
-        local targetCF = CFrame.new(pad.Position + Vector3.new(0, 3.1, 0))
-        pcall(function()
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.CFrame = targetCF
-        end)
+        local padTopY = primaryPad.Position.Y + (primaryPad.Size.Y * 0.5)
+        -- Place HRP 1.75 studs above pad top so feet & lower legs overlap directly INSIDE the pad's touch hitbox!
+        local landPos = Vector3.new(primaryPad.Position.X, padTopY + 1.75, primaryPad.Position.Z)
 
-        local fti = getFireTouchFn()
-        if fti then
-            pcall(fti, hrp, pad, 0)
-            task.wait(0.08)
-            pcall(fti, hrp, pad, 1)
-            task.wait(0.06)
-        else
-            task.wait(0.18)
+        local function snapTo(pos, downVel)
+            if not (hrp and hrp.Parent) then return end
+            pcall(function()
+                hrp.CFrame = CFrame.new(pos)
+                hrp.AssemblyLinearVelocity = Vector3.new(0, downVel or -8, 0)
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+
+        snapTo(landPos, -10)
+        pulseTouchInterest(char, hrp, touchParts)
+
+        -- Also fire any ClickDetector or ProximityPrompt if the pad uses one
+        if rootModel and rootModel.Parent then
+            local fcd = getFireClickFn()
+            local fpp = getFirePromptFn()
+            if fcd or fpp then
+                for _, d in ipairs(rootModel:GetDescendants()) do
+                    if fcd and d:IsA("ClickDetector") then pcall(fcd, d)
+                    elseif fpp and d:IsA("ProximityPrompt") then pcall(fpp, d) end
+                end
+            end
+        end
+
+        local confirmed = false
+        local t0 = M.clock()
+        local cap = maxDwellSec or 0.58
+        local didWiggle1, didWiggle2 = false, false
+
+        while (M.clock() - t0) < cap do
+            if not (Config.Active and hrp and hrp.Parent) then break end
+            if confirmFn and confirmFn() then
+                confirmed = true
+                break
+            end
+            local elapsed = M.clock() - t0
+            if not didWiggle1 and elapsed >= 0.16 and primaryPad.Parent then
+                didWiggle1 = true
+                -- Micro-step directly onto pad center to force a fresh Roblox physics Touched event on the server!
+                snapTo(Vector3.new(primaryPad.Position.X + 0.35, padTopY + 1.35, primaryPad.Position.Z - 0.35), -14)
+                pulseTouchInterest(char, hrp, touchParts)
+            elseif not didWiggle2 and elapsed >= 0.34 and primaryPad.Parent then
+                didWiggle2 = true
+                snapTo(Vector3.new(primaryPad.Position.X - 0.35, padTopY + 1.55, primaryPad.Position.Z + 0.35), -12)
+                pulseTouchInterest(char, hrp, touchParts)
+            end
+            task.wait(0.05)
+        end
+
+        if not confirmed and confirmFn and confirmFn() then
+            confirmed = true
         end
 
         if returnAfter and Config.AutoBuyReturnPos and hrp and hrp.Parent then
@@ -10011,7 +10136,7 @@ do
                 hrp.CFrame = prevCF
             end)
         end
-        return true, "Teleport"
+        return confirmed, "Teleport"
     end
 
     function FarmModule.collectMoneyOnce(ignoreCooldown, returnAfterOverride)
@@ -10039,38 +10164,39 @@ do
 
         local beforeCash, _, beforeUncol = FarmModule.getPlayerStats(tycoon)
         local doReturn = (returnAfterOverride ~= nil) and returnAfterOverride or (Config.AutoBuyReturnPos == true)
-        local ok, reason = teleportAndTouchPad(hrp, pad, doReturn)
-        if not ok then
-            if reason == "InVehicle" then
-                FarmModule.statusText = "Exit vehicle so Auto Collect can teleport to collector"
-            end
+        local collectorRoot = (pad.Parent and pad.Parent:IsA("Model")) and pad.Parent or pad
+
+        local okClaim, reason = reliableTeleportAndPress(hrp, pad, collectorRoot, doReturn, function()
+            local cNow, _, uNow = FarmModule.getPlayerStats(tycoon)
+            return (cNow > beforeCash) or (beforeUncol > 0 and uNow < beforeUncol)
+        end, 0.65)
+
+        if reason == "InVehicle" then
+            FarmModule.statusText = "Exit vehicle so Auto Collect can teleport to collector"
             return false
         end
 
         lastCollectTime = M.clock()
         FarmModule.nextCollectIn = cd
-        task.wait(0.14)
         local afterCash, _, afterUncol = FarmModule.getPlayerStats(tycoon)
         local gained = M.max(0, afterCash - beforeCash)
-        if gained > 0 or (beforeUncol > 0 and afterUncol < beforeUncol) then
+        if okClaim or gained > 0 or (beforeUncol > 0 and afterUncol < beforeUncol) then
             FarmModule.collectedCnt += 1
             FarmModule.lastAction = M.fmtStr("Collected +$%s (Base TP)", Core.fmtCompact(gained > 0 and gained or beforeUncol))
+            return true
         else
-            FarmModule.lastAction = "Claimed Base Collector (TP)"
+            FarmModule.lastAction = "Checked Base Collector (TP)"
+            return false
         end
-        return true
     end
 
     local function findButtonTouchPad(btnModel)
         if btnModel:IsA("BasePart") then return btnModel end
-        local best = nil
-        for _, pref in ipairs({"Neon", "Gradient", "Head", "Button", "Touch", "Pad"}) do
+        -- Prioritize actual TouchTransmitter parts first so we land on the exact server hitbox!
+        for _, pref in ipairs({"Head", "Neon", "Gradient", "Touch", "TouchPart", "Hitbox", "Button", "Pad"}) do
             local ch = btnModel:FindFirstChild(pref)
-            if ch and ch:IsA("BasePart") then
-                if ch:FindFirstChildOfClass("TouchTransmitter") or ch:FindFirstChild("TouchInterest") then
-                    return ch
-                end
-                best = best or ch
+            if ch and ch:IsA("BasePart") and (ch:FindFirstChildOfClass("TouchTransmitter") or ch:FindFirstChild("TouchInterest")) then
+                return ch
             end
         end
         for _, d in ipairs(btnModel:GetDescendants()) do
@@ -10078,48 +10204,79 @@ do
                 return d
             end
         end
-        return best or btnModel.PrimaryPart or btnModel:FindFirstChildWhichIsA("BasePart")
+        for _, pref in ipairs({"Neon", "Gradient", "Head", "Button", "Pad"}) do
+            local ch = btnModel:FindFirstChild(pref)
+            if ch and ch:IsA("BasePart") then
+                return ch
+            end
+        end
+        return btnModel.PrimaryPart or btnModel:FindFirstChildWhichIsA("BasePart")
     end
 
-    -- Denylist of all non-Cash / non-Rebirth button attributes & child ValueBases
+    -- Comprehensive denylist of ALL non-Cash / non-Rebirth attributes & child ValueBases
     local FORBIDDEN_BTN_FIELDS = {
         "Gamepass", "GamePass", "GamepassId", "GamePassId", "ProductId", "DevProduct", "Robux",
         "Mission", "Missions", "Operation", "Operations", "Task", "Tasks", "Quest", "Challenge",
-        "Medals", "Medal", "Daily", "Spin", "Wheel", "Group", "GroupId", "Badge", "BadgeId",
+        "Medals", "Medal", "Daily", "Spin", "Spins", "Wheel", "LuckySpin", "DailySpin", "PrizeWheel",
+        "Invite", "Invites", "InviteFriends", "Friend", "Friends", "Referral", "Refer",
+        "Group", "GroupId", "Badge", "BadgeId", "Social", "Verify", "Reward", "Rewards", "Gift",
         "Promo", "Code", "Event", "Crate", "Limited", "VIP", "Skin", "Cosmetic", "Faction",
-        "Tutorial", "Skip", "StarterPack", "Rank", "Trade",
+        "Tutorial", "Skip", "StarterPack", "Rank", "Trade", "Playtime", "Like", "Favorite",
     }
 
     local FORBIDDEN_BTN_TEXT = {
         "robux", "r$", "gamepass", "game pass", "devproduct", "buy with", "vip",
         "mission", "operation", "task", "quest", "challenge", "complete ", "finish ",
         "kill ", "kills", "destroy ", "damage ", "capture ", "oil barrel", "unlock by",
-        "medal", "medals", "daily", "spin", "wheel", "group", "join group", "like ",
-        "favorite", "badge", "promo", "code", "limited", "event", "starter pack",
-        "faction", "reset base", "rebirth now",
+        "medal", "medals", "daily", "spin", "wheel", "lucky", "prize", "roulette", "gacha", "roll",
+        "invite", "friend", "friends", "refer", "referral", "play with", "bring a",
+        "group", "join group", "like ", "favorite", "favourite", "subscribe", "follow",
+        "discord", "youtube", "tiktok", "twitter", "verify", "reward", "gift", "claim free",
+        "badge", "promo", "code", "limited", "event", "starter pack", "starter",
+        "faction", "reset base", "rebirth now", "playtime", "play for", "minutes", "hours",
+        "streak", "login", "bonus", "boost", "shop", "store",
+    }
+
+    -- Free ($0) buttons are ONLY allowed if they are genuine starter tycoon structures (never Spin/Invite/Reward!)
+    local ALLOWED_ZERO_PRICE_KW = {
+        "dropper", "collector", "conveyor", "generator", "oil", "mine", "extractor",
+        "wall", "door", "gate", "floor", "stairs", "roof", "light", "pathway", "claim base",
     }
 
     -- Rejects War Tycoon non-cash button neon colors:
-    --   • Blue / Cyan = Gamepass / Robux
-    --   • Yellow / Gold / Orange = Operation / Mission / Task / Medals
-    -- Allows Green (affordable cash), Red (unaffordable cash), Purple/Magenta (Rebirth cash) & neutral pads.
+    --   • Blue / Cyan / Teal = Gamepass / Robux / Invite Friends
+    --   • Yellow / Gold / Orange = Operation / Mission / Task / Spin / Medals
+    --   • Bright Pink / Magenta-Pink = Invite Friends / Social / Spin
+    -- Allows Green (affordable cash), Red (unaffordable cash), Deep Purple (Rebirth cash) & neutral dark pads.
     local function isDisallowedButtonColor(btnModel, pad)
-        local colorPart = btnModel:FindFirstChild("Neon") or btnModel:FindFirstChild("Gradient") or pad
-        if not (colorPart and colorPart:IsA("BasePart")) then return false end
-        local c = colorPart.Color
-        local r, g, b = c.R, c.G, c.B
-        -- Blue / Cyan (Gamepass / Robux)
-        if b >= 0.55 and b > (r + 0.22) and r < 0.42 then
-            return true
-        end
-        -- Yellow / Gold / Orange (Operation / Task / Mission / Medal)
-        if r >= 0.60 and g >= 0.40 and b <= 0.35 then
-            return true
+        local candidates = {
+            btnModel:FindFirstChild("Neon"),
+            btnModel:FindFirstChild("Gradient"),
+            btnModel:FindFirstChild("Head"),
+            pad,
+        }
+        for _, p in ipairs(candidates) do
+            if p and p:IsA("BasePart") then
+                local c = p.Color
+                local r, g, b = c.R, c.G, c.B
+                -- Blue / Cyan / Teal (Gamepass / Robux / Invite Friends)
+                if b >= 0.52 and b > (r + 0.20) and r < 0.45 then
+                    return true
+                end
+                if g >= 0.55 and b >= 0.55 and r <= 0.45 then
+                    return true
+                end
+                -- Yellow / Gold / Orange (Operation / Task / Mission / Spin / Medals)
+                if r >= 0.58 and g >= 0.38 and b <= 0.36 then
+                    return true
+                end
+            end
         end
         return false
     end
 
-    -- STRICT Cash & Rebirth Upgrade Filter ONLY (skips Task, Operation, Mission, Gamepass, Robux, Medals, Group, Daily, etc.!)
+    -- STRICT Cash & Rebirth Upgrade Filter ONLY
+    -- Completely blocks Invite Friends, Spin/Wheel, Tasks, Operations, Missions, Gamepasses, Robux, Medals, Free Rewards, etc.!
     local function extractCashOrRebirthButton(btnModel, skipRebirthCheck)
         local pad = findButtonTouchPad(btnModel)
         if not (pad and pad.Parent) then return nil end
@@ -10127,54 +10284,69 @@ do
 
         local hasVisibleGui = false
         local textParts = {}
+        local descNames = {}
         for _, d in ipairs(btnModel:GetDescendants()) do
+            descNames[#descNames + 1] = d.Name
             if (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then
                 hasVisibleGui = true
-            elseif d:IsA("TextLabel") and d.Text and d.Text ~= "" then
-                textParts[#textParts + 1] = d.Text
+            elseif (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text and d.Text ~= "" then
+                textParts[#textParts + 1] = stripRichText(d.Text)
             end
         end
         if pad.Transparency >= 0.95 and not hasVisibleGui then
             return nil
         end
 
-        -- 1. Reject by forbidden attributes / ValueBases / children (Mission, Operation, Task, Gamepass, Medals, etc.)
-        for _, badField in ipairs(FORBIDDEN_BTN_FIELDS) do
-            local av = btnModel:GetAttribute(badField)
-            if av ~= nil and av ~= false and av ~= 0 and av ~= "" then
-                return nil
-            end
-            local cv = btnModel:FindFirstChild(badField)
-            if cv then
-                if cv:IsA("ValueBase") then
-                    local val = cv.Value
-                    if val ~= nil and val ~= false and val ~= 0 and val ~= "" then
-                        return nil
+        -- 1. Reject by forbidden attributes / ValueBases / children on btnModel AND its direct children
+        local function hasForbiddenAttrOrChild(inst)
+            for _, badField in ipairs(FORBIDDEN_BTN_FIELDS) do
+                local av = inst:GetAttribute(badField)
+                if av ~= nil and av ~= false and av ~= 0 and av ~= "" then
+                    return true
+                end
+                local cv = inst:FindFirstChild(badField)
+                if cv then
+                    if cv:IsA("ValueBase") then
+                        local val = cv.Value
+                        if val ~= nil and val ~= false and val ~= 0 and val ~= "" then
+                            return true
+                        end
+                    else
+                        return true
                     end
-                else
+                end
+            end
+            return false
+        end
+        if hasForbiddenAttrOrChild(btnModel) then
+            return nil
+        end
+        for _, ch in ipairs(btnModel:GetChildren()) do
+            if ch:IsA("Folder") or ch:IsA("Configuration") or ch:IsA("BasePart") then
+                if hasForbiddenAttrOrChild(ch) then
                     return nil
                 end
             end
         end
 
-        -- 2. Reject by Neon/Pad color (Blue/Cyan = Gamepass, Yellow/Gold/Orange = Task/Operation/Mission/Medal)
+        -- 2. Reject by Neon/Pad color (Blue/Cyan/Teal = Gamepass/Invite, Yellow/Gold/Orange = Task/Operation/Spin/Medal)
         if isDisallowedButtonColor(btnModel, pad) then
             return nil
         end
 
-        -- 3. Reject by button name or label text (Task, Operation, Mission, Gamepass, Robux, progress "0/10", etc.)
+        -- 3. Reject by button name, descendant names, or label text (Invite Friends, Spin, Wheel, Task, Operation, Gamepass, Robux, "0/10", etc.)
         local bnLow = btnModel.Name:lower():gsub("^%s+", ""):gsub("%s+$", "")
         if bnLow == "rebirth" or bnLow == "rebirthbutton" or bnLow == "rebirthpad" then
             return nil
         end
-        local combinedLower = (btnModel.Name .. " " .. table.concat(textParts, " ")):lower()
+        local combinedLower = (btnModel.Name .. " " .. table.concat(textParts, " ") .. " " .. table.concat(descNames, " ")):lower()
         for _, kw in ipairs(FORBIDDEN_BTN_TEXT) do
             if combinedLower:find(kw, 1, true) then
                 return nil
             end
         end
-        -- Progress counters like "0/5" or "3 / 10" are ALWAYS Operation / Task buttons!
         for _, txt in ipairs(textParts) do
+            -- Progress counters like "0/5", "1/3" (Invite 0/3 Friends, Operation 0/10) are NEVER cash upgrades!
             if txt:match("%d+%s*/%s*%d+") then
                 return nil
             end
@@ -10182,6 +10354,7 @@ do
 
         -- 4. MUST have an explicit Cash Price (Cash or Rebirth-tier Cash upgrade ONLY!)
         local price = nil
+        local hasDollarSign = false
         for _, pk in ipairs({"Price", "Cost", "Cash", "Money", "Amount"}) do
             local av = btnModel:GetAttribute(pk)
             if av ~= nil then
@@ -10196,21 +10369,33 @@ do
         end
         if price == nil then
             for _, txt in ipairs(textParts) do
-                -- Ignore Robux R$ (already filtered above, double check here)
                 if not txt:lower():find("r$", 1, true) then
                     local mPrice = txt:match("%$%s*([%d,%.]+[kKmMbBtT]?)")
                     if mPrice then
                         price = parseCurrencyNumber(mPrice)
-                        if price ~= nil then break end
-                    elseif txt:lower():gsub("^%s+", ""):gsub("%s+$", "") == "free" then
-                        price = 0
-                        break
+                        if price ~= nil then
+                            hasDollarSign = true
+                            break
+                        end
                     end
                 end
             end
         end
         if price == nil or price < 0 then
             return nil
+        end
+        -- Strictly guard $0 / Free buttons so Invite Friends, Free Spin & Daily Reward can NEVER pass as $0!
+        if price == 0 and not hasDollarSign then
+            local allowedStarter = false
+            for _, okKw in ipairs(ALLOWED_ZERO_PRICE_KW) do
+                if combinedLower:find(okKw, 1, true) then
+                    allowedStarter = true
+                    break
+                end
+            end
+            if not allowedStarter then
+                return nil
+            end
         end
 
         -- 5. Extract Rebirth Requirement (COMPLETELY BYPASSED when player has >= 10 Rebirths!)
@@ -10251,7 +10436,31 @@ do
         }
     end
 
-    -- Scans ALL eligible Cash & Rebirth buttons and splits them into:
+    local function isButtonStillUnpurchased(btnModel, pad)
+        if not (btnModel and btnModel.Parent) then return false end
+        local cur = btnModel.Parent
+        local inUnpurch = false
+        while cur and cur ~= workspace do
+            if cur.Name == "UnpurchasedButtons" or cur.Name == "Buttons" then
+                inUnpurch = true
+                break
+            end
+            cur = cur.Parent
+        end
+        if not inUnpurch then return false end
+        if pad and pad.Parent and pad.Transparency >= 0.95 then
+            local anyVis = false
+            for _, d in ipairs(btnModel:GetDescendants()) do
+                if (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) and d.Enabled then
+                    anyVis = true; break
+                end
+            end
+            if not anyVis then return false end
+        end
+        return true
+    end
+
+    -- Scans ALL eligible Cash & Rebirth buttons (including 1-level subfolders) and splits them into:
     --   affordable (can buy right now), totalEligibleRemaining, cheapestNextPrice
     function FarmModule.scanUpgradeButtons(tycoon, cash, rebirths)
         if not (tycoon and tycoon.Parent) then
@@ -10275,22 +10484,31 @@ do
         local totalEligible = 0
         local cheapestNext = nil
 
-        for _, child in ipairs(btnFolder:GetChildren()) do
-            if child:IsA("Model") or child:IsA("BasePart") then
-                local info = extractCashOrRebirthButton(child, skipRebirthCheck)
-                if info and (skipRebirthCheck or info.reqRebirth <= rebirths) then
-                    totalEligible += 1
-                    local failRec = failedButtons[child]
-                    if not (failRec and now < failRec.retryAfter) then
-                        if info.price <= cash then
-                            affordable[#affordable + 1] = info
-                        else
-                            if cheapestNext == nil or info.price < cheapestNext then
-                                cheapestNext = info.price
-                            end
+        local function inspectCandidate(child)
+            if not (child:IsA("Model") or child:IsA("BasePart")) then return end
+            local info = extractCashOrRebirthButton(child, skipRebirthCheck)
+            if info and (skipRebirthCheck or info.reqRebirth <= rebirths) then
+                totalEligible += 1
+                local failRec = failedButtons[child]
+                if not (failRec and now < failRec.retryAfter) then
+                    if info.price <= cash then
+                        affordable[#affordable + 1] = info
+                    else
+                        if cheapestNext == nil or info.price < cheapestNext then
+                            cheapestNext = info.price
                         end
                     end
                 end
+            end
+        end
+
+        for _, child in ipairs(btnFolder:GetChildren()) do
+            if child:IsA("Folder") then
+                for _, sub in ipairs(child:GetChildren()) do
+                    inspectCandidate(sub)
+                end
+            else
+                inspectCandidate(child)
             end
         end
 
@@ -10326,7 +10544,7 @@ do
                         or gl:find("hud", 1, true) or gl:find("main", 1, true) then
                         for _, d in ipairs(gui:GetDescendants()) do
                             if d:IsA("TextLabel") and d.Visible and d.Text and #d.Text <= 48 then
-                                local txt = d.Text
+                                local txt = stripRichText(d.Text)
                                 local tl = txt:lower()
                                 local pctStr = txt:match("(%d+%.?%d*)%s*%%")
                                 if pctStr then
@@ -10365,7 +10583,6 @@ do
         local complete = false
         local pct = nil
 
-        -- 1. Check Tycoon completion / rebirth-ready attributes & ValueBases
         for _, k in ipairs({"Completion", "BaseCompletion", "Percent", "Progress", "Complete", "IsComplete", "BaseComplete", "RebirthReady", "CanRebirth"}) do
             local av = tycoon:GetAttribute(k)
             if av == true then
@@ -10385,7 +10602,6 @@ do
             end
         end
 
-        -- 2. Check PlayerGui Rebirth / Base Completion indicator
         local guiDone, guiPct = readGuiBaseProgress()
         if guiDone then
             complete = true; pct = 100
@@ -10393,7 +10609,6 @@ do
             pct = guiPct
         end
 
-        -- 3. Check remaining eligible Cash/Rebirth buttons vs PurchasedObjects count
         local po = tycoon:FindFirstChild("PurchasedObjects")
         local purchasedCount = po and #po:GetChildren() or 0
         if remainingEligible == 0 and purchasedCount >= 12 then
@@ -10413,7 +10628,6 @@ do
         if cachedRebirthRemote and cachedRebirthRemote.Parent then
             return cachedRebirthRemote
         end
-        -- Exact War Tycoon Rebirth remote: ReplicatedStorage.RebirthEVT
         local direct = ReplicatedStorage:FindFirstChild("RebirthEVT")
             or ReplicatedStorage:FindFirstChild("RebirthEvent")
             or ReplicatedStorage:FindFirstChild("RebirthRemote")
@@ -10461,7 +10675,6 @@ do
             end
         end
 
-        -- Backup: if no direct remote found, trigger Rebirth confirm button in PlayerGui (if executor has getconnections)
         if not firedAny and type(getconnections) == "function" then
             local pGui = Player:FindFirstChildOfClass("PlayerGui")
             if pGui then
@@ -10541,7 +10754,6 @@ do
                         -- 1. Handle 100% Base Completion
                         if isComplete then
                             if wantBuy and not wantRebirth then
-                                -- Stop Auto Upgrade Base automatically at 100% completion!
                                 Config.AutoBuyUpgrades = false
                                 wantBuy = false
                                 FarmModule.lastAction = "Base 100% Complete — Stopped Auto Upgrade"
@@ -10557,7 +10769,7 @@ do
                                     FarmModule.tryRebirth(false)
                                 elseif wantCollect then
                                     if cdRemain <= 0 then
-                                        FarmModule.statusText = M.fmtStr("Base 100%% · Claiming cash for $500K Rebirth...")
+                                        FarmModule.statusText = "Base 100% · Claiming cash for $500K Rebirth..."
                                         FarmModule.collectMoneyOnce(true, true)
                                     else
                                         FarmModule.statusText = M.fmtStr("Base 100%% · Need $%s for Rebirth (Collect in %ds)",
@@ -10568,16 +10780,27 @@ do
                                         Core.fmtCompact(REBIRTH_COST - cash))
                                 end
                             elseif wantCollect then
-                                if cdRemain <= 0 and uncol > 0 then
+                                if cdRemain <= 0 then
                                     FarmModule.collectMoneyOnce(true, true)
                                 else
                                     FarmModule.statusText = M.fmtStr("Base 100%% Complete · Collect in %ds", M.ceil(cdRemain))
                                 end
                             end
 
-                        -- 2. Base < 100%: Smart Auto Upgrade (Cash & Rebirth ONLY) + Cooldown TP Cash Collection
+                        -- 2. Base < 100%: Smart Auto Upgrade (Cash & Rebirth ONLY) + Automatic Claim When Cash Isn't Enough!
                         else
                             if wantBuy then
+                                -- If cash is NOT enough for ANY eligible Cash/Rebirth upgrade, automatically claim base cash first!
+                                if #affordable == 0 and wantCollect and cdRemain <= 0 then
+                                    FarmModule.statusText = M.fmtStr("Need $%s · Auto Claiming Base Cash...", Core.fmtCompact(cheapestNext or 0))
+                                    FarmModule.collectMoneyOnce(true, false)
+                                    -- Re-read stats & re-scan immediately so we buy right away without extra delay!
+                                    cash, rebirths, uncol = FarmModule.getPlayerStats(tycoon)
+                                    affordable, remainingEligible, cheapestNext = FarmModule.scanUpgradeButtons(tycoon, cash, rebirths)
+                                    cdRemain = M.max(0, cd - (M.clock() - lastCollectTime))
+                                    FarmModule.nextCollectIn = M.ceil(cdRemain)
+                                end
+
                                 if #affordable > 0 then
                                     local char = Player.Character
                                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -10591,28 +10814,48 @@ do
                                                 break
                                             end
                                             local item = affordable[i]
-                                            if item.model and item.model.Parent and item.pad and item.pad.Parent then
+                                            if item.model and isButtonStillUnpurchased(item.model, item.pad) and item.pad and item.pad.Parent then
                                                 local curCash, curReb = FarmModule.getPlayerStats(tycoon)
                                                 if curCash >= item.price and (curReb >= 10 or item.reqRebirth <= curReb) then
-                                                    local okT = teleportAndTouchPad(hrp, item.pad, false)
-                                                    if okT then
-                                                        didTP = true
-                                                        task.wait(0.14)
-                                                        if not item.model.Parent or item.model.Parent.Name ~= "UnpurchasedButtons" then
-                                                            FarmModule.boughtCnt += 1
-                                                            boughtThisCycle += 1
-                                                            failedButtons[item.model] = nil
-                                                            FarmModule.lastAction = M.fmtStr("Upgraded %s ($%s)", item.name:sub(1, 20), Core.fmtCompact(item.price))
-                                                        else
-                                                            local f = failedButtons[item.model] or {fails = 0, retryAfter = 0}
-                                                            f.fails += 1
-                                                            if f.fails >= 2 then
-                                                                f.retryAfter = M.clock() + 15.0
-                                                                f.fails = 0
-                                                            end
-                                                            failedButtons[item.model] = f
+                                                    local cashBefore = curCash
+                                                    didTP = true
+                                                    -- Dwell & wiggle on the exact TouchTransmitter until server confirms button purchased!
+                                                    local boughtOk, reason = reliableTeleportAndPress(hrp, item.pad, item.model, false, function()
+                                                        if not isButtonStillUnpurchased(item.model, item.pad) then
+                                                            return true
                                                         end
+                                                        if item.price > 0 then
+                                                            local cNow = FarmModule.getPlayerStats(tycoon)
+                                                            if cNow < cashBefore then return true end
+                                                        end
+                                                        return false
+                                                    end, 0.58)
+
+                                                    if reason == "InVehicle" then
+                                                        FarmModule.statusText = "Exit vehicle for Auto Upgrade teleport"
+                                                        break
                                                     end
+
+                                                    if boughtOk or not isButtonStillUnpurchased(item.model, item.pad) then
+                                                        FarmModule.boughtCnt += 1
+                                                        boughtThisCycle += 1
+                                                        failedButtons[item.model] = nil
+                                                        FarmModule.lastAction = M.fmtStr("Upgraded %s ($%s)", item.name:sub(1, 20), Core.fmtCompact(item.price))
+                                                    else
+                                                        local f = failedButtons[item.model] or {fails = 0, retryAfter = 0}
+                                                        f.fails += 1
+                                                        if f.fails >= 2 then
+                                                            f.retryAfter = M.clock() + 10.0
+                                                            f.fails = 0
+                                                        end
+                                                        failedButtons[item.model] = f
+                                                    end
+                                                else
+                                                    -- Ran out of cash mid-batch! If Auto Collect is ON and off cooldown, claim cash right now!
+                                                    if wantCollect and (M.clock() - lastCollectTime) >= cd then
+                                                        FarmModule.collectMoneyOnce(true, false)
+                                                    end
+                                                    break
                                                 end
                                             end
                                         end
@@ -10626,17 +10869,11 @@ do
                                         FarmModule.statusText = M.fmtStr("Base %d%% · Bought %d · Cash: $%s", compPct, boughtThisCycle, Core.fmtCompact(FarmModule.cachedCash))
                                     end
                                 else
-                                    -- Not enough money for next Cash/Rebirth upgrade -> claim cash when cooldown is ready!
                                     if wantCollect then
-                                        if cdRemain <= 0 then
-                                            FarmModule.statusText = M.fmtStr("Need $%s · Claiming Base Cash...", Core.fmtCompact(cheapestNext or 0))
-                                            FarmModule.collectMoneyOnce(true, true)
-                                        else
-                                            FarmModule.statusText = M.fmtStr("Base %d%% · Need $%s (Collect in %ds)",
-                                                compPct, Core.fmtCompact(cheapestNext or 0), M.ceil(cdRemain))
-                                        end
+                                        FarmModule.statusText = M.fmtStr("Base %d%% · Need $%s (Auto Collect in %ds)",
+                                            compPct, Core.fmtCompact(cheapestNext or 0), M.ceil(cdRemain))
                                     else
-                                        FarmModule.statusText = M.fmtStr("Base %d%% · Waiting for $%s (Enable Auto Collect)",
+                                        FarmModule.statusText = M.fmtStr("Base %d%% · Need $%s (Enable Auto Collect)",
                                             compPct, Core.fmtCompact(cheapestNext or 0))
                                     end
                                 end
@@ -10655,7 +10892,7 @@ do
                             end
                         end
 
-                        task.wait(0.45)
+                        task.wait(0.40)
                     end
                 end
             end
@@ -11320,7 +11557,7 @@ local function buildPlainHubUI(onRefresh, onKill)
         addToggleCard(
             F, 2,
             "🏗️ Auto Upgrade Base (Cash & Rebirth ONLY · Stops at 100%)",
-            "Skips Task/Operation/Gamepass/Robux • 10+ Rebirths = Buy All • Stops at 100%",
+            "Skips Invite Friends, Spin, Tasks & Gamepass • 10+ Reb = All • Stops at 100%",
             "AutoBuyUpgrades",
             function() return Config.AutoBuyUpgrades end,
             function(v)
