@@ -104,64 +104,13 @@ pcall(installYuiAvatar)
 ----------------------------------------------------------------
 -- Universal Executor & Service Bridge
 ----------------------------------------------------------------
-local LocalSharedEnv = {}
-local RawEnv = _G
+local Env = _G
 if type(getgenv) == "function" then
     local okG, g = pcall(getgenv)
     if okG and type(g) == "table" then
-        RawEnv = g
+        Env = g
     end
 end
-local Env = setmetatable({}, {
-    __index = function(_, k)
-        local v = LocalSharedEnv[k]
-        if v ~= nil then return v end
-        local okR, rv = pcall(function() return RawEnv[k] end)
-        return okR and rv or nil
-    end,
-    __newindex = function(_, k, v)
-        LocalSharedEnv[k] = v
-        pcall(function() RawEnv[k] = v end)
-    end,
-})
-
-local ExecutorCaps = {
-    isSolara        = false,
-    hasHookFunction = (type(hookfunction) == "function" or type(replaceclosure) == "function"),
-    hasHookMeta     = (type(hookmetamethod) == "function"),
-    hasGetNamecall  = (type(getnamecallmethod) == "function"),
-    hasGetGC        = (type(getgc) == "function"),
-    hasGetConns     = (type(getconnections) == "function"),
-    hasRequire      = (type(require) == "function"),
-    hasFireTouch    = (type(firetouchinterest) == "function"),
-    hasSetReadonly  = (type(setreadonly) == "function"),
-}
-
-do
-    local execStr = ""
-    if type(identifyexecutor) == "function" then
-        local okE, n = pcall(identifyexecutor)
-        if okE and n then execStr = tostring(n):lower() end
-    elseif type(getexecutorname) == "function" then
-        local okE, n = pcall(getexecutorname)
-        if okE and n then execStr = tostring(n):lower() end
-    end
-    ExecutorCaps.isSolara = (execStr:find("solara", 1, true) ~= nil)
-        or (not ExecutorCaps.hasHookFunction and not ExecutorCaps.hasHookMeta and ExecutorCaps.hasRequire)
-end
-
-local function unlockTableForWrite(tbl)
-    if type(tbl) ~= "table" then return false end
-    if table and table.isfrozen and table.isfrozen(tbl) then
-        if type(setreadonly) == "function" then
-            pcall(setreadonly, tbl, false)
-        elseif type(make_writeable) == "function" then
-            pcall(make_writeable, tbl)
-        end
-    end
-    return not (table and table.isfrozen and table.isfrozen(tbl))
-end
-
 for _, oldKey in ipairs({
     "YuiHubPlainUI", "YuiHubEA", "__YUI_HUB_CLEANUP"
 }) do
@@ -204,15 +153,29 @@ local cloneref = (type(cloneref) == "function" and cloneref)
     or (type(clonereference) == "function" and clonereference)
     or function(inst) return inst end
 
-local clonefunction = (type(clonefunction) == "function" and clonefunction)
-    or function(f) return f end
-
-local newcclosure = (type(newcclosure) == "function" and newcclosure)
-    or clonefunction
-
 local hookfunction = (type(hookfunction) == "function" and hookfunction)
     or (type(replaceclosure) == "function" and replaceclosure)
     or nil
+
+-- On external executors like PC Solara V3 where hookfunction is nil, clonefunction/newcclosure stubs can error;
+-- fall back cleanly to identity wrappers unless hookfunction is actually present.
+local clonefunction = (hookfunction and type(clonefunction) == "function" and clonefunction)
+    or function(f) return f end
+
+local newcclosure = (hookfunction and type(newcclosure) == "function" and newcclosure)
+    or clonefunction
+
+local function unlockTableForWrite(tbl)
+    if type(tbl) ~= "table" then return false end
+    if table and table.isfrozen and table.isfrozen(tbl) then
+        if type(setreadonly) == "function" then
+            pcall(setreadonly, tbl, false)
+        elseif type(make_writeable) == "function" then
+            pcall(make_writeable, tbl)
+        end
+    end
+    return not (table and table.isfrozen and table.isfrozen(tbl))
+end
 
 local checkcaller = (type(checkcaller) == "function" and checkcaller)
     or function() return false end
@@ -408,18 +371,8 @@ local DefaultConfig = {
     HideNameEnabled  = false,
     HideNameAlias    = "ANONYMOUS",
 
-    AutoTargetEnemy        = true,
-    WallbangServerSafeSpd  = true,
-    SolaraVehicleAutoAim   = true,
-
-    GunFireRateEnabled     = false,
-    GunFireRateValue       = 2400,
-    VehicleFireRateEnabled = false,
-    VehicleFireRateValue   = 2400,
-    GunBulletSpeedEnabled  = false,
-    GunBulletSpeedValue    = 4500,
-    GunRangeEnabled        = false,
-    GunRangeValue          = 10000,
+    GunFireRateEnabled    = false,
+    GunFireRateValue      = 2400,
 
     AutoCollectCash       = false,
     AutoBuyUpgrades       = false,
@@ -2939,8 +2892,8 @@ local function getLocalVehicleClass(myVeh, mySeat)
         or mName:find("raider", 1, true) or mName:find("b-2", 1, true) or mName:find("b-21", 1, true)
         or mName:find("b21", 1, true) or mName:find("b-29", 1, true) or mName:find("black hawk", 1, true)
         or mName:find("dap", 1, true) or mName:find("mv-75", 1, true) or mName:find("mv75", 1, true)
-        or mName:find("v-280", 1, true) or mName:find("ac-130", 1, true) or mName:find("gunship", 1, true)
-        or mName:find("drone", 1, true) or mName:find("uav", 1, true) then
+        or mName:find("v-280", 1, true) or mName:find("yf-23", 1, true) or mName:find("ac-130", 1, true)
+        or mName:find("gunship", 1, true) or mName:find("drone", 1, true) or mName:find("uav", 1, true) then
         return "Aircraft", isGunnerSeat
     end
 
@@ -3527,12 +3480,11 @@ do
         return false
     end
 
-    function GunMods.getFireRates(isVehicle)
-        local enabled = isVehicle and (Config.VehicleFireRateEnabled or Config.GunFireRateEnabled) or Config.GunFireRateEnabled
-        if not enabled then
+    function GunMods.getFireRates()
+        if not Config.GunFireRateEnabled then
             return nil, nil, nil
         end
-        local raw = tonumber(isVehicle and Config.VehicleFireRateEnabled and Config.VehicleFireRateValue or Config.GunFireRateValue)
+        local raw = tonumber(Config.GunFireRateValue)
         if raw == nil or raw ~= raw then raw = 2400 end
         local rpm, sps, delay
         if raw == M.huge or raw >= 6000 or raw <= 0 then
@@ -3551,26 +3503,7 @@ do
         return rpm, sps, delay
     end
 
-    function GunMods.getBulletSpeed(origSpeed, isVehicle)
-        if not Config.GunBulletSpeedEnabled then return nil end
-        local raw = tonumber(Config.GunBulletSpeedValue)
-        if raw == nil or raw ~= raw then raw = 4500 end
-        if raw == M.huge or raw >= 50000 or raw <= 0 then raw = 12000 end
-        if isVehicle then
-            local base = (type(origSpeed) == "number" and origSpeed > 10) and origSpeed or 1800
-            return M.clamp(raw, base, M.max(base * 2.25, 4800))
-        end
-        return M.clamp(raw, 100, 15000)
-    end
-
-    function GunMods.getMaxRange(origRange)
-        if not Config.GunRangeEnabled then return nil end
-        local raw = tonumber(Config.GunRangeValue)
-        if raw == nil or raw ~= raw then raw = 10000 end
-        if raw == M.huge or raw >= 1e7 or raw <= 0 then raw = 99999 end
-        local base = (type(origRange) == "number" and origRange > 0) and origRange or 1000
-        return M.max(base, raw)
-    end
+    -- Bullet Speed mod removed cleanly
 
     local function ensureVehicleWeaponProfiles(myVeh)
         if not (myVeh and myVeh.Parent) then return nil end
@@ -3869,6 +3802,7 @@ do
             return nil, nil
         end
         if kl == "cooldowntime" or kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
+            -- Never mutate overheat/cooldown keys (keeps client & server overheat counters 100% synced!)
             return nil, nil
         elseif kl == "bulletspread" or kl == "spread" then
             return "firerate", "spread"
@@ -3881,11 +3815,11 @@ do
         elseif DELAY_KEY_SET[kl] then
             return "firerate", "delay"
         elseif SPEED_KEY_SET[kl] then
-            return "bulletspeed", "speed"
+            return "firerate", "speed"
         elseif RANGE_KEY_SET[kl] then
-            return "range", "range"
+            return "firerate", "range"
         elseif kl == "bulletdrop" or kl == "drop" then
-            return "range", "drop"
+            return "firerate", "drop"
         end
         return nil, nil
     end
@@ -3895,14 +3829,27 @@ do
             return nil
         end
         if cat == "firerate" then
-            local _, _, desiredDelay = GunMods.getFireRates(isVehicle)
-            if not desiredDelay then
+            if not Config.GunFireRateEnabled then
                 return nil
             end
             if mode == "spread" then
                 return 0.015
+            elseif mode == "drop" then
+                return 0
+            elseif mode == "range" then
+                return M.max(origVal, 10000)
+            elseif mode == "speed" then
+                if origVal <= 0 then return nil end
+                if isVehicle then
+                    -- Server-safe vehicle bullet speed boost (1.35x, capped at 4800 so damage stays 100% real)
+                    return M.min(M.max(origVal * 1.35, origVal), 4800)
+                else
+                    -- Infantry gun bullet speed boost (1.75x, capped at 6500 so damage stays 100% real)
+                    return M.min(M.max(origVal * 1.75, 3600), 6500)
+                end
             end
             if origVal <= 0 then return nil end
+            local _, _, desiredDelay = GunMods.getFireRates()
             local origDelay, unitKind
             if mode == "delay" then
                 origDelay = origVal; unitKind = "delay"
@@ -3921,16 +3868,15 @@ do
             local desiredRpm = 60 / M.max(0.008, desiredDelay)
             local effRpm
             if isVehicle then
-                -- Server-safe vehicle fire-rate cap (preserves 100% real damage while noticeably boosting vehicle ROF)
                 local mult
                 if wKind == "mg" then
-                    mult = 2.40
+                    mult = 2.35
                 elseif wKind == "rocket" then
-                    mult = 1.35
+                    mult = 1.30
                 elseif origRpm >= 900 then
-                    mult = 1.35
+                    mult = 1.30
                 else
-                    mult = 1.35
+                    mult = 1.30
                 end
                 local maxSafeRpm = origRpm * mult
                 effRpm = M.min(M.max(origRpm, desiredRpm), M.max(origRpm, maxSafeRpm))
@@ -3942,12 +3888,6 @@ do
             if unitKind == "delay" then return effDelay
             elseif unitKind == "sps" then return 1 / effDelay
             else return effRpm end
-        elseif cat == "bulletspeed" then
-            return GunMods.getBulletSpeed(origVal, isVehicle)
-        elseif cat == "range" then
-            if not Config.GunRangeEnabled then return nil end
-            if mode == "drop" then return 0 end
-            return GunMods.getMaxRange(origVal)
         end
         return nil
     end
@@ -4090,7 +4030,7 @@ do
                 local cat, mode = classifyVehicleModKey(k, wKind)
                 if cat then
                     local bv = TableVault[tbl]
-                    if cat == "firerate" and skipFireRate then
+                    if cat == "firerate" and (mode == "rpm" or mode == "sps" or mode == "rate" or mode == "delay") and skipFireRate then
                         if bv and bv[k] and bv[k].orig ~= nil then
                             pcall(function() tbl[k] = bv[k].orig end)
                             bv[k] = nil
@@ -4182,7 +4122,7 @@ do
                 roots[#roots + 1] = f
             end
         end
-        local function scanParentForVehicles(parent)
+        local function scanContainer(parent)
             if not parent then return end
             for _, folderName in ipairs(VEHICLE_WS_LIST) do
                 addFolder(parent:FindFirstChild(folderName))
@@ -4193,10 +4133,10 @@ do
                 end
             end
         end
-        scanParentForVehicles(workspace:FindFirstChild("Game Systems"))
-        scanParentForVehicles(workspace:FindFirstChild("Vehicles"))
-        scanParentForVehicles(workspace:FindFirstChild("Map"))
-        scanParentForVehicles(workspace)
+        scanContainer(workspace:FindFirstChild("Game Systems"))
+        scanContainer(workspace:FindFirstChild("Vehicles"))
+        scanContainer(workspace:FindFirstChild("Map"))
+        scanContainer(workspace)
         return roots
     end
 
@@ -4221,9 +4161,6 @@ do
 
     function GunMods.hasAnyMod()
         return Config.GunFireRateEnabled
-            or Config.VehicleFireRateEnabled
-            or Config.GunBulletSpeedEnabled
-            or Config.GunRangeEnabled
     end
 
     function GunMods.hasAnyTableMod()
@@ -4275,8 +4212,6 @@ do
     function GunMods.restoreAll()
         vehModOpGen += 1
         GunMods.restoreCategory("firerate")
-        GunMods.restoreCategory("bulletspeed")
-        GunMods.restoreCategory("range")
         pcall(GunMods.boostGuidedMissileTurnSpeed, nil, false)
     end
 
@@ -4380,24 +4315,14 @@ do
             patchVehicleTree(myVeh)
         end
 
-        -- Patch local handheld gun Tools in Character, Backpack & StarterPack (works 100% on Solara V3 without getgc)
-        for _, box in ipairs({Player.Character, Player:FindFirstChildOfClass("Backpack"), game:GetService("StarterPack")}) do
+        -- Patch local handheld gun Tools in Character, Backpack & StarterPack (works 100% on Solara V3 without getgc!)
+        local starterPack = nil
+        pcall(function() starterPack = game:GetService("StarterPack") end)
+        for _, box in ipairs({Player.Character, Player:FindFirstChildOfClass("Backpack"), starterPack}) do
             if box and box.Parent then
                 for _, item in ipairs(box:GetChildren()) do
                     if item:IsA("Tool") then
                         patchVehicleTree(item)
-                    end
-                end
-            end
-        end
-
-        -- Solara-safe ReplicatedStorage weapon/turret/rocket config scan (zero getgc dependency!)
-        for _, rsFolderName in ipairs({"Configurations", "ACS_Engine", "WeaponsSystem", "BulletFireSystem", "TurretSystem", "RocketSystem", "Guns", "Weapons"}) do
-            local rsSub = ReplicatedStorage:FindFirstChild(rsFolderName)
-            if rsSub and rsSub.Parent then
-                for _, d in ipairs(rsSub:GetDescendants()) do
-                    if d:IsA("ModuleScript") and isVehicleWeaponModuleScript(d) then
-                        registerAndPatchVehicleModule(d, d.Parent)
                     end
                 end
             end
@@ -4409,9 +4334,7 @@ do
             end
         end
 
-        if ExecutorCaps.hasGetGC then
-            pcall(patchLiveGCWeaponTables)
-        end
+        pcall(patchLiveGCWeaponTables)
 
         for _, rec in ipairs(WeaponTablesList) do
             patchTable(rec.tbl, rec.wKind, 0, nil, rec.inst, rec.veh)
@@ -4547,8 +4470,8 @@ do
     end
 
     function GunMods.buildDiagnosticDump()
-        local out = {"=== YUI HUB WAR TYCOON NEW MAP & SOLARA V3 DUMP v48 ==="}
-        local compactParts = {"YUI_DUMP_v48"}
+        local out = {"=== YUI HUB WAR TYCOON VEHICLE & CRAM DUMP v47 ==="}
+        local compactParts = {"YUI_DUMP_v47"}
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
@@ -5717,9 +5640,8 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local fallbackOrigin1 = (myHead and myHead.Position) or origin
     local fallbackOrigin2 = (myRoot and (myRoot.Position + Vector3.new(0, 1.5, 0))) or fallbackOrigin1
 
-    local autoTargetAll = (Config.AutoTargetEnemy ~= false)
     local fovSize = tonumber(Env.sneeky_fov_size) or 140
-    local isInfFov = autoTargetAll or (fovSize == math.huge or fovSize >= 1e9)
+    local isInfFov = (not Env.sneeky_fov_toggle) or (fovSize == math.huge or fovSize >= 1e9)
     local maxFovDist = isInfFov and math.huge or fovSize
     local screenRef = getAimScreenCenter(cam)
     local myVehNow, mySeatNow = getLocalVehicleAndSeat()
@@ -5731,6 +5653,10 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local cPart, cScore = nil, math.huge
     local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
     local foundPlayerTarget = false
+
+    -- Automatic fallback candidate across 360° so Silent Aim automatically targets the nearest enemy even if outside FOV circle
+    local autoPart, autoScore = nil, math.huge
+    local autoChar, autoPlr, autoMode, autoVeh, autoPierceWin = nil, nil, nil, nil, false
 
     -- 1. Enemy Players (on foot + inside ANY tank, car, jet, heli, boat, ship, or turret)
     for _, player in next, Players:GetPlayers() do
@@ -5762,52 +5688,6 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         end
         if not (headPart and headPart.Parent) then continue end
 
-        local pos = cam:WorldToViewportPoint(headPart.Position)
-        local screenDist
-        if pos.Z <= 0 then
-            -- Behind camera: allow full 360-degree targeting whenever FOV is inf!
-            if not isInfFov then
-                continue
-            end
-            screenDist = 10000 + (headPart.Position - origin).Magnitude
-        else
-            screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
-            if not isInfFov and screenDist > maxFovDist then
-                -- Multi-point FOV assist: check Root + Vehicle Pivot so aiming at an enemy's vehicle/body still snaps straight to Head!
-                local matchedInFov = false
-                local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
-                if rootPart and rootPart.Parent then
-                    local rPos = cam:WorldToViewportPoint(rootPart.Position)
-                    if rPos.Z > 0 then
-                        local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
-                        if rDist <= maxFovDist then
-                            screenDist = rDist
-                            matchedInFov = true
-                        end
-                    end
-                end
-                if not matchedInFov then
-                    local eVeh = getEnemyVehicleModel(char, entry)
-                    if eVeh and eVeh.Parent then
-                        local okP, vCF = pcall(eVeh.GetPivot, eVeh)
-                        if okP and vCF then
-                            local vPos = cam:WorldToViewportPoint(vCF.Position)
-                            if vPos.Z > 0 then
-                                local vDist = (Vector2.new(vPos.X, vPos.Y) - screenRef).Magnitude
-                                if vDist <= (maxFovDist + (wallbangOn and 45 or 20)) then
-                                    screenDist = vDist
-                                    matchedInFov = true
-                                end
-                            end
-                        end
-                    end
-                end
-                if not matchedInFov then
-                    continue
-                end
-            end
-        end
-
         local okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(origin, headPart, char, entry)
         if not okHit and (fallbackOrigin1 - origin).Magnitude > 0.5 then
             okHit, hitPart, hitMode, hitVeh, pierceWin = resolveTargetHitMode(fallbackOrigin1, headPart, char, entry)
@@ -5818,36 +5698,90 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         if not okHit or not hitPart then continue end
 
         local worldDist = (hitPart.Position - origin).Magnitude
-        local score
-        if isInfFov then
-            local toEnemy = hitPart.Position - camPos
-            local frontWeight = (toEnemy.Magnitude > 0.01 and cam.CFrame.LookVector:Dot(toEnemy.Unit) > 0.30) and 0.85 or 1.0
-            score = worldDist * frontWeight
-        else
-            score = screenDist
-        end
-        -- Slight screen-center + low-HP finish bias when Wallbang is ON for faster kills
-        if wallbangOn and not isInfFov then
-            if hum and hum.Health > 0 and hum.MaxHealth > 0 then
-                score = score * (0.88 + 0.12 * M.clamp(hum.Health / hum.MaxHealth, 0, 1))
-            end
-        end
-        if inVehicle and not wallbangOn then
-            local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 4200
-            if worldDist > rangeLimit then
-                score = score + 100000 + worldDist
+        local pos = cam:WorldToViewportPoint(headPart.Position)
+        local inFov = isInfFov
+        local screenDist = worldDist
+
+        if not isInfFov then
+            if pos.Z > 0 then
+                screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+                if screenDist <= maxFovDist then
+                    inFov = true
+                else
+                    local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
+                    if rootPart and rootPart.Parent then
+                        local rPos = cam:WorldToViewportPoint(rootPart.Position)
+                        if rPos.Z > 0 then
+                            local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
+                            if rDist <= maxFovDist then
+                                screenDist = rDist
+                                inFov = true
+                            end
+                        end
+                    end
+                    if not inFov then
+                        local eVeh = getEnemyVehicleModel(char, entry)
+                        if eVeh and eVeh.Parent then
+                            local okP, vCF = pcall(eVeh.GetPivot, eVeh)
+                            if okP and vCF then
+                                local vPos = cam:WorldToViewportPoint(vCF.Position)
+                                if vPos.Z > 0 then
+                                    local vDist = (Vector2.new(vPos.X, vPos.Y) - screenRef).Magnitude
+                                    if vDist <= (maxFovDist + (wallbangOn and 45 or 20)) then
+                                        screenDist = vDist
+                                        inFov = true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end
 
-        if score < cScore then
-            cPart = hitPart
-            cScore = score
-            cChar = char
-            cPlr = player
-            cMode = hitMode
-            cVeh = hitVeh
-            cPierceWin = pierceWin
-            foundPlayerTarget = true
+        -- Track closest 360° enemy automatically so user never needs manual cursor tracking!
+        local toEnemy = hitPart.Position - camPos
+        local frontWeight = (toEnemy.Magnitude > 0.01 and cam.CFrame.LookVector:Dot(toEnemy.Unit) > 0.30) and 0.88 or 1.0
+        local autoDistScore = worldDist * frontWeight
+        if inVehicle and not wallbangOn then
+            local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 4200
+            if worldDist > rangeLimit then
+                autoDistScore = autoDistScore + 100000 + worldDist
+            end
+        end
+        if autoDistScore < autoScore then
+            autoPart = hitPart
+            autoScore = autoDistScore
+            autoChar = char
+            autoPlr = player
+            autoMode = hitMode
+            autoVeh = hitVeh
+            autoPierceWin = pierceWin
+        end
+
+        if inFov then
+            local score = isInfFov and autoDistScore or screenDist
+            if wallbangOn and not isInfFov then
+                if hum and hum.Health > 0 and hum.MaxHealth > 0 then
+                    score = score * (0.88 + 0.12 * M.clamp(hum.Health / hum.MaxHealth, 0, 1))
+                end
+            end
+            if inVehicle and not wallbangOn then
+                local rangeLimit = (myVehClass == "Aircraft" or myVehClass == "Naval") and 6500 or 4200
+                if worldDist > rangeLimit then
+                    score = score + 100000 + worldDist
+                end
+            end
+            if score < cScore then
+                cPart = hitPart
+                cScore = score
+                cChar = char
+                cPlr = player
+                cMode = hitMode
+                cVeh = hitVeh
+                cPierceWin = pierceWin
+                foundPlayerTarget = true
+            end
         end
     end
 
@@ -5918,6 +5852,9 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         end
     end
 
+    if not cPart and autoPart then
+        return autoPart, nil, autoChar, autoPlr, autoMode, autoVeh, autoPierceWin
+    end
     return cPart, nil, cChar, cPlr, cMode, cVeh, cPierceWin
 end
 
@@ -7042,9 +6979,9 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.aimPos = activeAimPos
     LiveHookRefs.exactAimPos = exactIntercept
 
-    -- Solara V3 Vehicle Auto-Aim Assist (works when hookmetamethod is unavailable on external executors!)
-    if wantAutoAim and Config.SolaraVehicleAutoAim and not ExecutorCaps.hasHookMeta
-        and not LiveHookRefs.overHub and not LiveHookRefs.textBoxFocused and not LiveHookRefs.purchaseOpen then
+    -- PC Solara V3 Fallback: when hookmetamethod is unavailable on external executors,
+    -- steer camera + TurretAim / WirePos remotes automatically while firing in a vehicle!
+    if wantAutoAim and (not hookmetamethod) and not LiveHookRefs.overHub and not LiveHookRefs.textBoxFocused and not LiveHookRefs.purchaseOpen then
         local firingNow = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
             or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
             or UIS:IsKeyDown(Enum.KeyCode.F)
@@ -7174,19 +7111,13 @@ local function reaimCastEntry(item, dt)
                 newVel = (vec / d) * fSpd
             end
         else
-            local leadT = M.clamp(safeDt * 0.85, 0.004, 0.04)
-            local livePos = basePos + tVel * leadT + tAcc * (0.5 * leadT * leadT * 0.25)
-            local vec = livePos - curPos
+            -- Server-safe wallbang & homing velocity (prevents War Tycoon anti-cheat from silently dropping high-speed hits!)
+            local homingSpd = item.homingSpeed or 4200
+            local interceptPos = computeExactBallisticIntercept(curPos, c, entry, item.mode, homingSpd, desiredAcc, Vector3.zero, tVel)
+            local vec = interceptPos - curPos
             local d = vec.Magnitude
             if d > 0.001 then
-                if Config.WallbangServerSafeSpd then
-                    local safeSpd = (Config.GunBulletSpeedEnabled and GunMods.getBulletSpeed(3500, false)) or 4200
-                    newVel = (vec / d) * safeSpd
-                else
-                    local pad = M.clamp(d * 0.20, 22, 145)
-                    local stepDist = (d <= 13800) and M.clamp(d + pad, 120, 14200) or 13800
-                    newVel = (vec / d) * (stepDist / safeDt)
-                end
+                newVel = (vec / d) * homingSpd
             end
         end
 
@@ -7237,6 +7168,28 @@ local function startHomingAndVelocityLoops()
     Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
         updateVehicleAimState(dt)
         stepAllHomingCasts(dt)
+        -- PC Solara V3 Infantry Fallback: ONLY engages when hookfunction is absent AND ActiveCast table patch
+        -- hasn't received client shots (isolated external VM), snapping aim cleanly onto target while firing!
+        if Config.Active and Env.sneeky_silent_aim and (not hookfunction) and GunMods.Stats.acCalls == 0
+            and not LiveHookRefs.vehActive and not LiveHookRefs.overHub and not LiveHookRefs.textBoxFocused and not LiveHookRefs.purchaseOpen then
+            if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+                local cam = workspace.CurrentCamera
+                local getter = Env.__YUI_SILENT_GET_TARGET
+                if cam and getter then
+                    local okT, tPart, _, _, tPlr, tMode, tVeh = pcall(getter, cam.CFrame.Position, false, false)
+                    if okT and tPart and tPart.Parent then
+                        local tEntry = (tPlr and PlayerCache[tPlr]) or (tVeh and VehicleTargetCache[tVeh]) or nil
+                        local aimPt = computeExactBallisticIntercept(cam.CFrame.Position, tPart, tEntry, tMode, 3600, Vector3.zero, Vector3.zero, nil)
+                        if aimPt and (aimPt - cam.CFrame.Position).Magnitude > 0.5 then
+                            pcall(function()
+                                local curCF = cam.CFrame
+                                cam.CFrame = curCF:Lerp(CFrame.lookAt(curCF.Position, aimPt), M.clamp((dt or 0.016) * 28, 0.30, 1.0))
+                            end)
+                        end
+                    end
+                end
+            end
+        end
     end))
     Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
         stepAllHomingCasts(stepDt)
@@ -8153,7 +8106,8 @@ local function setupWarTycoonBulletHook()
                 local shotSpeed
 
                 if isVehicleOrTurretShot then
-                    shotSpeed = (Config.GunBulletSpeedEnabled and GunMods.getBulletSpeed(origCastSpeed, true)) or origCastSpeed or 2200
+                    local baseSpd = origCastSpeed or 2200
+                    shotSpeed = Config.GunFireRateEnabled and M.min(M.max(baseSpd * 1.35, baseSpd), 4800) or baseSpd
                     local _, mySeatNow = getLocalVehicleAndSeat()
                     local myVehVel = (mySeatNow and mySeatNow:IsA("BasePart")) and mySeatNow.AssemblyLinearVelocity or Vector3.zero
                     local tKey = cPlr or cVeh
@@ -8161,21 +8115,12 @@ local function setupWarTycoonBulletHook()
                         and VehicleAimState.smoothedVel or nil
                     aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, effectiveAccel, myVehVel, velHint)
                 else
-                    -- Infantry Guns: server-safe ballistic wallbang speed prevents silent hit-rejection while keeping homing lethal!
-                    local customSpd = Config.GunBulletSpeedEnabled and GunMods.getBulletSpeed(origCastSpeed, false) or nil
-                    if Config.WallbangServerSafeSpd then
-                        shotSpeed = customSpd or M.clamp(origCastSpeed or 3200, 2200, 6500)
-                        aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, effectiveAccel, Vector3.zero, nil)
-                    else
-                        local tVel = getPartVelocity(c, entry)
-                        local tAcc = (entry and entry.obsAccel) or Vector3.zero
-                        local leadT = M.clamp(safeDt * 0.90, 0.006, 0.042)
-                        aimPoint = basePos + tVel * leadT + tAcc * (0.5 * leadT * leadT * 0.25)
-                        local predDist = (aimPoint - origin).Magnitude
-                        local pad = M.clamp(predDist * 0.18, 28, 160)
-                        local stepDist = (predDist <= 13600) and M.clamp(predDist + pad, 160, 14200) or 13600
-                        shotSpeed = customSpd or (stepDist / safeDt)
-                    end
+                    -- Server-safe ballistic velocity for infantry guns (fixes Wallbang hit rejection!)
+                    local baseSpd = origCastSpeed or 3200
+                    shotSpeed = Config.GunFireRateEnabled
+                        and M.clamp(baseSpd * 1.75, 3600, 6500)
+                        or M.clamp(baseSpd * 1.25, 2600, 5200)
+                    aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, effectiveAccel, Vector3.zero, nil)
                 end
 
                 local dir = aimPoint - origin
@@ -8283,6 +8228,7 @@ local function setupWarTycoonBulletHook()
                                 params = targetParams,
                                 pierce = pierceFn,
                                 fixedSpeed = isVehicleOrTurretShot and shotSpeed or nil,
+                                homingSpeed = shotSpeed,
                                 zeroGrav = zeroGrav,
                                 accel = effectiveAccel,
                                 isWallbang = useWallbang,
@@ -8295,23 +8241,23 @@ local function setupWarTycoonBulletHook()
             end
         end
 
-        -- Apply Bullet Speed & Max Range overrides even when Silent Aim is OFF
+        -- Apply Bullet Speed & Max Range boost when GunFireRateEnabled is ON (even if Silent Aim is OFF)
         local modVel = velocity
-        if Config.Active and Config.GunBulletSpeedEnabled then
-            local newSpd = GunMods.getBulletSpeed(origCastSpeed, isVehicleOrTurretShot)
-            if newSpd then
-                if type(velocity) == "number" then
-                    modVel = newSpd
-                elseif typeof(velocity) == "Vector3" and velocity.Magnitude > 0.01 then
-                    modVel = velocity.Unit * newSpd
-                end
+        if Config.Active and Config.GunFireRateEnabled then
+            local baseSpd = origCastSpeed or (isVehicleOrTurretShot and 2200 or 3200)
+            local boostedSpd = isVehicleOrTurretShot
+                and M.min(M.max(baseSpd * 1.35, baseSpd), 4800)
+                or M.min(M.max(baseSpd * 1.75, 3600), 6500)
+            if type(velocity) == "number" then
+                modVel = boostedSpd
+            elseif typeof(velocity) == "Vector3" and velocity.Magnitude > 0.01 then
+                modVel = velocity.Unit * boostedSpd
             end
-        end
-        if Config.Active and Config.GunRangeEnabled and type(castDataPacket) == "table" then
-            local newRng = GunMods.getMaxRange(tonumber(castDataPacket.MaxDistance))
-            if newRng then
+            if type(castDataPacket) == "table" then
                 pcall(function()
-                    castDataPacket.MaxDistance = newRng
+                    if tonumber(castDataPacket.MaxDistance) then
+                        castDataPacket.MaxDistance = M.max(castDataPacket.MaxDistance, 10000)
+                    end
                     castDataPacket.Acceleration = Vector3.zero
                 end)
             end
@@ -8323,14 +8269,14 @@ local function setupWarTycoonBulletHook()
 
     pcall(setupWarTycoonVehicleAimHooks)
 
-    if not ExecutorCaps.hasRequire then
+    if type(require) ~= "function" then
         Runtime.HookStatus = "Executor missing require()"
         return false, Runtime.HookStatus
     end
 
     Env.__YUI_HOOKED_AC_MODS = Env.__YUI_HOOKED_AC_MODS or setmetatable({}, {__mode = "k"})
     local hookedMods = Env.__YUI_HOOKED_AC_MODS
-    local attachedMods = 0
+    local hookedCount = 0
 
     local function hookSingleActiveCastModule(acMod)
         if not (acMod and acMod:IsA("ModuleScript")) then return false end
@@ -8350,109 +8296,25 @@ local function setupWarTycoonBulletHook()
             return origNew(caster, origin, direction, velocity, castDataPacket, ...)
         end
 
-        -- Method 1: hookfunction (Wave / Arceus X / Synapse)
-        if ExecutorCaps.hasHookFunction then
+        -- Method 1: Full hookfunction when supported
+        if type(hookfunction) == "function" then
             local okH, oldFn = pcall(function()
                 return clonefunction(hookfunction(origNew, newcclosure(wrappedNew)))
             end)
             if okH and type(oldFn) == "function" then
                 origNew = oldFn
-                attachedMods += 1
+                hookedCount += 1
                 return true
             end
         end
 
-        -- Method 2: Direct Luau module table patching (100% native PC Solara V3 support!)
+        -- Method 2: Direct Luau module table patching (native PC Solara V3 path, zero double-wrap!)
         if unlockTableForWrite(ac) then
-            local okSet = pcall(function() ac.new = wrappedNew end)
-            if okSet then
-                attachedMods += 1
-                return true
-            end
-        end
-        return false
-    end
-
-    -- Also wrap FastCastRedux.Fire so Solara V3 cached caster references ALWAYS route through Silent Aim, Wallbang, Speed & Range
-    local function hookSingleFastCastModule(fcMod)
-        if not (fcMod and fcMod:IsA("ModuleScript")) then return false end
-        if hookedMods[fcMod] then return true end
-        local okReq, fc = pcall(require, fcMod)
-        if not okReq or type(fc) ~= "table" or type(rawget(fc, "Fire")) ~= "function" then
-            return false
-        end
-        hookedMods[fcMod] = true
-
-        local origFire = rawget(fc, "Fire")
-        local wrappedFire = function(self, origin, direction, velocity, castBehavior, ...)
-            if Config.Active and isLocalShotOrigin(origin) then
-                local isVeh = (getLocalVehicleAndSeat() ~= nil)
-                if Config.GunBulletSpeedEnabled then
-                    local curSpd = (type(velocity) == "number" and velocity) or (typeof(velocity) == "Vector3" and velocity.Magnitude) or nil
-                    local spd = GunMods.getBulletSpeed(curSpd, isVeh)
-                    if spd then
-                        if type(velocity) == "number" then velocity = spd
-                        elseif typeof(velocity) == "Vector3" and velocity.Magnitude > 0.01 then velocity = velocity.Unit * spd end
-                    end
-                end
-                if Config.GunRangeEnabled and type(castBehavior) == "table" then
-                    local rng = GunMods.getMaxRange(tonumber(castBehavior.MaxDistance))
-                    if rng then
-                        pcall(function()
-                            castBehavior.MaxDistance = rng
-                            castBehavior.Acceleration = Vector3.zero
-                        end)
-                    end
-                end
-                if Env.sneeky_silent_aim then
-                    local getter = Env.__YUI_SILENT_GET_TARGET
-                    local okG, c, _, cChar, cPlr = pcall(getter, origin, isVeh, false)
-                    if okG and c and c.Parent then
-                        if Env.sneeky_wallbang and cPlr then
-                            local pe = PlayerCache[cPlr]
-                            local headP = (pe and pe.head and pe.head.Parent) and pe.head or (cChar and cChar:FindFirstChild("Head"))
-                            if headP and headP.Parent then c = headP end
-                        end
-                        if not c.CanQuery then pcall(function() c.CanQuery = true end) end
-                        local d = c.Position - origin
-                        if d.Magnitude > 0.001 then
-                            direction = d.Unit
-                        end
-                        if Env.sneeky_wallbang and type(castBehavior) == "table" then
-                            local wbParams = RaycastParams.new()
-                            wbParams.FilterType = Enum.RaycastFilterType.Include
-                            wbParams.FilterDescendantsInstances = {c}
-                            wbParams.IgnoreWater = true
-                            wbParams.RespectCanCollide = false
-                            pcall(function()
-                                castBehavior.RaycastParams = wbParams
-                                castBehavior.MaxDistance = 99999
-                                castBehavior.Acceleration = Vector3.zero
-                                castBehavior.CanPierceFunction = function(_, rayResult)
-                                    local hitInst = rayResult and rayResult.Instance
-                                    return not (hitInst and (hitInst == c or hitInst:IsDescendantOf(c)))
-                                end
-                            end)
-                        end
-                    end
-                end
-            end
-            return origFire(self, origin, direction, velocity, castBehavior, ...)
-        end
-
-        if ExecutorCaps.hasHookFunction then
-            local okH, oldFn = pcall(function()
-                return clonefunction(hookfunction(origFire, newcclosure(wrappedFire)))
+            local okSet = pcall(function()
+                ac.new = wrappedNew
             end)
-            if okH and type(oldFn) == "function" then
-                origFire = oldFn
-                attachedMods += 1
-                return true
-            end
-        end
-        if unlockTableForWrite(fc) then
-            if pcall(function() fc.Fire = wrappedFire end) then
-                attachedMods += 1
+            if okSet then
+                hookedCount += 1
                 return true
             end
         end
@@ -8462,41 +8324,30 @@ local function setupWarTycoonBulletHook()
     local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem") or ReplicatedStorage:WaitForChild("BulletFireSystem", 5)
     local fcr = bfs and (bfs:FindFirstChild("FastCastRedux") or bfs:WaitForChild("FastCastRedux", 3))
     local acMod = fcr and (fcr:FindFirstChild("ActiveCast") or fcr:WaitForChild("ActiveCast", 3))
-    local primaryOk = (acMod and hookSingleActiveCastModule(acMod)) or false
-    if fcr then
-        pcall(hookSingleFastCastModule, fcr)
-    end
+    local primaryOk = acMod and hookSingleActiveCastModule(acMod)
 
     task.spawn(function()
         for _, inst in ipairs(ReplicatedStorage:GetDescendants()) do
-            if inst:IsA("ModuleScript") then
-                if inst.Name == "ActiveCast" then
-                    hookSingleActiveCastModule(inst)
-                elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
-                    hookSingleFastCastModule(inst)
-                end
+            if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
+                hookSingleActiveCastModule(inst)
             end
         end
     end)
 
     Core.trackCombat(ReplicatedStorage.DescendantAdded:Connect(function(inst)
-        if inst:IsA("ModuleScript") then
-            if inst.Name == "ActiveCast" then
-                task.defer(hookSingleActiveCastModule, inst)
-            elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
-                task.defer(hookSingleFastCastModule, inst)
-            end
+        if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
+            task.defer(hookSingleActiveCastModule, inst)
         end
     end))
 
-    if primaryOk or attachedMods > 0 or Env.__YUI_WT_HOOKED then
+    if primaryOk or hookedCount > 0 or Env.__YUI_WT_HOOKED then
         Env.__YUI_WT_HOOKED = true
-        Runtime.HookStatus = ExecutorCaps.isSolara
-            and M.fmtStr("Solara V3 Active (%d FastCast/ActiveCast hooks + Auto-Target + Wallbang)", M.max(1, attachedMods))
-            or M.fmtStr("Full Hooks Active (%d modules + Wallbang + Inf Range)", M.max(1, attachedMods))
+        Runtime.HookStatus = (type(hookfunction) == "function")
+            and "ActiveCast + Turrets + Rockets Hooked (Wallbang + Inf Range)"
+            or "Solara V3 Mode Active (Direct ActiveCast + Auto-Aim Fallback)"
         return true
     end
-    Runtime.HookStatus = "Vehicle Turret/Rocket Assist Active (No FastCast ActiveCast found)"
+    Runtime.HookStatus = "Vehicle Turret/Rocket Assist Active (No ActiveCast found)"
     return false, Runtime.HookStatus
 end
 
@@ -8795,9 +8646,9 @@ do
         if ml:find("sub", 1, true) or ml:find("u-boat", 1, true) or ml:find("typhoon", 1, true) then return "Submarine" end
         if folderCat and folderCat ~= "Other" then return folderCat end
         if ml:find("heli", 1, true) or ml:find("apache", 1, true) or ml:find("chinook", 1, true) or ml:find("viper", 1, true) or ml:find("hind", 1, true) or ml:find("black hawk", 1, true) or ml:find("blackhawk", 1, true) or ml:find("mv-75", 1, true) or ml:find("mv75", 1, true) then return "Helicopter" end
-        if ml:find("jet", 1, true) or ml:find("f-", 1, true) or ml:find("su-", 1, true) or ml:find("mig", 1, true) or ml:find("plane", 1, true) or ml:find("bomber", 1, true) or ml:find("harrier", 1, true) or ml:find("b-21", 1, true) or ml:find("b21", 1, true) or ml:find("raider", 1, true) then return "Plane" end
+        if ml:find("jet", 1, true) or ml:find("f-", 1, true) or ml:find("su-", 1, true) or ml:find("mig", 1, true) or ml:find("plane", 1, true) or ml:find("bomber", 1, true) or ml:find("harrier", 1, true) or ml:find("b-21", 1, true) or ml:find("b21", 1, true) or ml:find("raider", 1, true) or ml:find("yf-23", 1, true) then return "Plane" end
         if ml:find("ship", 1, true) or ml:find("boat", 1, true) or ml:find("destroyer", 1, true) or ml:find("carrier", 1, true) or ml:find("zumwalt", 1, true) or ml:find("patrol", 1, true) or ml:find("zubr", 1, true) or ml:find("hovercraft", 1, true) then return "Ship" end
-        if ml:find("tank", 1, true) or ml:find("abrams", 1, true) or ml:find("leopard", 1, true) or ml:find("t-90", 1, true) or ml:find("maus", 1, true) or ml:find("merkava", 1, true) or ml:find("bmd-4", 1, true) or ml:find("btr-80", 1, true) or ml:find("kliver", 1, true) then return "Tank" end
+        if ml:find("tank", 1, true) or ml:find("abrams", 1, true) or ml:find("leopard", 1, true) or ml:find("t-90", 1, true) or ml:find("maus", 1, true) or ml:find("merkava", 1, true) or ml:find("bmd-4", 1, true) or ml:find("btr-80", 1, true) or ml:find("kliver", 1, true) or ml:find("kf-41", 1, true) or ml:find("scud", 1, true) or ml:find("hemtt", 1, true) then return "Tank" end
         return folderCat or "Vehicle"
     end
 
@@ -11157,7 +11008,6 @@ do
         "referral", "badge", "promo", "daily", "limited", "limiteds", "research", "locked",
     }
 
-    -- Money-generating upgrade priority tiers (highest tier purchased FIRST!)
     local MONEY_PRIORITY_TIERS = {
         {tier = 4, kw = {"oil extractor", "large oil", "oil drill", "oil derrick", "oil pump", "oil rig", "refinery", "money printer"}},
         {tier = 3, kw = {"extractor", "dropper", "cash generator", "money generator", "income", "collector upgrade", "upgrader", "conveyor"}},
@@ -11299,7 +11149,7 @@ do
         return reqReb
     end
 
-    -- STRICT Accessible Cash & Rebirth (1..10) Upgrade Filter + Money-First Priority
+    -- STRICT Cash & Rebirth (1..10) Upgrade Filter (ZERO Missed Real Upgrades!)
     local function extractCashOrRebirthButton(btnModel, playerRebirths)
         local pad = findButtonTouchPad(btnModel)
         if not isPadPhysicallyAccessible(btnModel, pad) then return nil end
@@ -11429,7 +11279,6 @@ do
             return nil
         end
 
-        -- Do NOT count or click buttons with no Cash price and no Rebirth tag (blocks hidden Spin/Reward/Access-locked pads!)
         if price == nil then
             if isRebirthBtn then
                 price = 0
@@ -11442,7 +11291,6 @@ do
         end
 
         local effectiveReqRebirth = (playerRebirths >= 10) and 0 or reqRebirth
-        -- Ignore locked Rebirth buttons above player's current Rebirth count so they are NEVER counted!
         if effectiveReqRebirth > playerRebirths then
             return nil
         end
@@ -11558,7 +11406,6 @@ do
             walkContainer(f, 0)
         end
 
-        -- Prioritize buttons that increase money (Oil Extractors / Droppers / Generators) FIRST!
         table.sort(buyable, function(a, b)
             local pa, pb = a.moneyPriority or 1, b.moneyPriority or 1
             if pa ~= pb then return pa > pb end
@@ -12454,25 +12301,13 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         2,
-        "🎯 Silent Aim (Auto-Target Enemy · Always Headshot)",
-        "Automatically targets enemies • Hits armored vehicles unless window/Wallbang",
+        "🎯 Silent Aim (Always Headshot · Smart Vehicle)",
+        "Always Headshot • Hits armored vehicles first unless window penetrable / Wallbang",
         "sneeky_silent_aim",
         function() return Env.sneeky_silent_aim end,
         function(v) Env.sneeky_silent_aim = v end,
         "Main",
         25
-    )
-
-    addToggleCard(
-        Pages["Main"],
-        2,
-        "📡 Auto Target Enemy (360° Automatic Lock · No Manual Aim)",
-        "ON: Automatically locks nearest enemy anywhere • OFF: Manual FOV circle only",
-        "AutoTargetEnemy",
-        function() return Config.AutoTargetEnemy end,
-        function(v) Config.AutoTargetEnemy = v end,
-        "Main",
-        45
     )
 
     addToggleCard(
@@ -12530,37 +12365,13 @@ local function buildPlainHubUI(onRefresh, onKill)
     addToggleCard(
         Pages["Main"],
         6,
-        "💥 Wallbang (100% Headshot Anywhere · Solara V3 Fixed)",
-        "Direct Headshot through walls, tanks, jets, helis, shields & cover",
+        "💥 Wallbang (100% Headshot Anywhere · Ignores Vehicles)",
+        "100% direct Headshot through walls, tanks, jets, helis, shields & cover",
         "sneeky_wallbang",
         function() return Env.sneeky_wallbang end,
         function(v) Env.sneeky_wallbang = v end,
         "Main",
         205
-    )
-
-    addToggleCard(
-        Pages["Main"],
-        6,
-        "🛡️ Wallbang Server-Safe Speed (Prevents Hit Rejection)",
-        "Keeps wallbang bullet velocity inside server hitreg limits (recommended ON)",
-        "WallbangServerSafeSpd",
-        function() return Config.WallbangServerSafeSpd end,
-        function(v) Config.WallbangServerSafeSpd = v end,
-        "Main",
-        225
-    )
-
-    addToggleCard(
-        Pages["Main"],
-        7,
-        "🎯 Solara V3 Vehicle Auto-Aim Assist (No-Hook Fallback)",
-        "Steers vehicle camera & turret aim automatically on Solara V3 when firing",
-        "SolaraVehicleAutoAim",
-        function() return Config.SolaraVehicleAutoAim end,
-        function(v) Config.SolaraVehicleAutoAim = v end,
-        "Main",
-        265
     )
 
     addToggleCard(
@@ -12647,8 +12458,8 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             F, 2,
-            "🏗️ Auto Upgrade Base (Money-First · Ignores Inaccessible)",
-            "Prioritizes Oil/Money buttons • Ignores Spin/Pass/War Lab/Locked pads completely",
+            "🏗️ Auto Upgrade Base (Green / Cash / Rebirth 1–10 · 100% Stop)",
+            "Buys all green/affordable Cash & Rebirth (1–10) pads • Skips Invite/Spin/Task/Pass",
             "AutoBuyUpgrades",
             function() return Config.AutoBuyUpgrades end,
             function(v)
@@ -13104,20 +12915,20 @@ local function buildPlainHubUI(onRefresh, onKill)
 
         addToggleCard(
             G, 3,
-            "🔥 Gun & General Fire Rate + Tight Spread (Solara V3 Safe)",
-            "Boosts handheld guns, mounted turrets & C-RAM without needing getgc",
+            "🔥 Vehicle & C-RAM Fire Rate + Laser Spread (100% Real Dmg)",
+            "1.20x BMPT/Explosive · 1.25x CRAM · 2.2x MGs · Skips Stryker & 100mm/120mm+ cannons",
             "GunFireRateEnabled",
             function() return Config.GunFireRateEnabled end,
             function(v)
                 Config.GunFireRateEnabled = v
-                if v then task.spawn(GunMods.applyAll) elseif not Config.VehicleFireRateEnabled then task.spawn(GunMods.restoreCategory, "firerate") end
+                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "firerate") end
             end,
             "Vehicles", 45
         )
         addInputCard(
             G, 4,
-            "⚡ Gun Fire Rate RPM (0 - inf | Default: 2400)",
-            "Applies directly to gun & turret Settings modules",
+            "⚡ Fire Rate Target RPM (0 - inf | Default: 2400)",
+            "Auto-calibrated for 100% real damage · Stryker M-SHORAD fire rate is never touched",
             "GunFireRateValue",
             function() return formatFovValue(Config.GunFireRateValue) end,
             "2400 or inf",
@@ -13130,107 +12941,17 @@ local function buildPlainHubUI(onRefresh, onKill)
                 end
                 return false
             end,
-            "Vehicles", 75
-        )
-        addToggleCard(
-            G, 5,
-            "🚜 Vehicle Fire Rate Override (Tanks / Helis / Planes / Ships)",
-            "Server-safe vehicle ROF calibration (1.35x Autocannon/CRAM · 2.4x MGs)",
-            "VehicleFireRateEnabled",
-            function() return Config.VehicleFireRateEnabled end,
-            function(v)
-                Config.VehicleFireRateEnabled = v
-                if v then task.spawn(GunMods.applyAll) elseif not Config.GunFireRateEnabled then task.spawn(GunMods.restoreCategory, "firerate") end
-            end,
-            "Vehicles", 105
-        )
-        addInputCard(
-            G, 6,
-            "⚡ Vehicle Fire Rate Target RPM (0 - inf | Default: 2400)",
-            "Auto-clamped to server-valid max so vehicle damage stays 100% real",
-            "VehicleFireRateValue",
-            function() return formatFovValue(Config.VehicleFireRateValue) end,
-            "2400 or inf",
-            function(raw)
-                local parsed = parseFovInput(raw)
-                if parsed ~= nil then
-                    Config.VehicleFireRateValue = parsed
-                    if Config.VehicleFireRateEnabled then task.spawn(GunMods.applyAll) end
-                    return true
-                end
-                return false
-            end,
-            "Vehicles", 135
-        )
-        addToggleCard(
-            G, 7,
-            "💨 Bullet Speed Mod (Guns + Vehicles · Real Damage)",
-            "Overrides BulletSpeed/velocity in Settings & ActiveCast/FastCast",
-            "GunBulletSpeedEnabled",
-            function() return Config.GunBulletSpeedEnabled end,
-            function(v)
-                Config.GunBulletSpeedEnabled = v
-                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "bulletspeed") end
-            end,
-            "Vehicles", 165
-        )
-        addInputCard(
-            G, 8,
-            "🚀 Bullet Speed Studs/s (0 - inf | Default: 4500)",
-            "Infantry up to 15000 • Vehicles auto-capped for 100% real hitreg",
-            "GunBulletSpeedValue",
-            function() return formatFovValue(Config.GunBulletSpeedValue) end,
-            "4500 or inf",
-            function(raw)
-                local parsed = parseFovInput(raw)
-                if parsed ~= nil then
-                    Config.GunBulletSpeedValue = parsed
-                    if Config.GunBulletSpeedEnabled then task.spawn(GunMods.applyAll) end
-                    return true
-                end
-                return false
-            end,
-            "Vehicles", 195
-        )
-        addToggleCard(
-            G, 9,
-            "🔭 Max Range & Zero Bullet Drop Mod (Guns + Vehicles)",
-            "Extends Distance/MaxDistance/TargetMaxDistance & removes BulletDrop",
-            "GunRangeEnabled",
-            function() return Config.GunRangeEnabled end,
-            function(v)
-                Config.GunRangeEnabled = v
-                if v then task.spawn(GunMods.applyAll) else task.spawn(GunMods.restoreCategory, "range") end
-            end,
-            "Vehicles", 225
-        )
-        addInputCard(
-            G, 10,
-            "📏 Max Range Studs (0 - inf | Default: 10000)",
-            "Type any distance or inf for unlimited weapon & lock range",
-            "GunRangeValue",
-            function() return formatFovValue(Config.GunRangeValue) end,
-            "10000 or inf",
-            function(raw)
-                local parsed = parseFovInput(raw)
-                if parsed ~= nil then
-                    Config.GunRangeValue = parsed
-                    if Config.GunRangeEnabled then task.spawn(GunMods.applyAll) end
-                    return true
-                end
-                return false
-            end,
-            "Vehicles", 255
+            "Vehicles", 85
         )
 
         local RevertBtn = UILib.new("TextButton", {
             Size = UDim2.new(1, -6, 0, 28),
             BackgroundColor3 = Color3.fromRGB(72, 24, 46),
-            Text = "↩️ Revert All Weapon, Vehicle & C-RAM Mods to Stock",
+            Text = "↩️ Revert All Vehicle & C-RAM Mods to Stock",
             TextColor3 = Theme.SakuraSoft,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
-            LayoutOrder = 11,
+            LayoutOrder = 5,
             ZIndex = 4,
         }, G)
         UILib.corner(RevertBtn, UDim.new(0, 7))
@@ -13239,18 +12960,12 @@ local function buildPlainHubUI(onRefresh, onKill)
         bindTap(RevertBtn, function()
             Core.playMeowSFX()
             Config.GunFireRateEnabled = false
-            Config.VehicleFireRateEnabled = false
-            Config.GunBulletSpeedEnabled = false
-            Config.GunRangeEnabled = false
             notifySync("GunFireRateEnabled")
-            notifySync("VehicleFireRateEnabled")
-            notifySync("GunBulletSpeedEnabled")
-            notifySync("GunRangeEnabled")
             task.spawn(GunMods.restoreAll)
-            RevertBtn.Text = "✅ All Weapon & Vehicle Stats Restored!"
+            RevertBtn.Text = "✅ All Vehicle & C-RAM Stats Restored!"
             task.delay(1.2, function()
                 if RevertBtn and RevertBtn.Parent then
-                    RevertBtn.Text = "↩️ Revert All Weapon, Vehicle & C-RAM Mods to Stock"
+                    RevertBtn.Text = "↩️ Revert All Vehicle & C-RAM Mods to Stock"
                 end
             end)
         end)
@@ -13554,13 +13269,17 @@ local function buildPlainHubUI(onRefresh, onKill)
         local rejoinRetries = 0
         local rejoinFailConn = nil
 
-        local function attemptExactRejoin()
+        bindSetTap(RejoinBtn, function()
+            Core.playMeowSFX()
+            if rejoinBusy then return end
+            rejoinBusy = true
+            rejoinRetries = 0
+            RejoinBtn.Text = "⏳ Rejoining Exact Server..."
+
             local placeId = game.PlaceId
             local jobId = game.JobId
-            if rejoinFailConn then
-                pcall(function() rejoinFailConn:Disconnect() end)
-                rejoinFailConn = nil
-            end
+            if rejoinFailConn then pcall(function() rejoinFailConn:Disconnect() end); rejoinFailConn = nil end
+
             rejoinFailConn = Services.TeleportService.TeleportInitFailed:Connect(function(plr, result)
                 if plr ~= Player or not rejoinBusy then return end
                 rejoinRetries += 1
@@ -13577,7 +13296,7 @@ local function buildPlainHubUI(onRefresh, onKill)
                     rejoinBusy = false
                     if rejoinFailConn then pcall(function() rejoinFailConn:Disconnect() end); rejoinFailConn = nil end
                     if RejoinBtn and RejoinBtn.Parent then
-                        RejoinBtn.Text = "⚠️ Rejoin Failed (" .. tostring(result and result.Name or "Err") .. ") — Tap Retry"
+                        RejoinBtn.Text = "⚠️ Rejoin Failed (" .. tostring(result and result.Name or "Err") .. ") — Retry"
                     end
                 end
             end)
@@ -13592,19 +13311,8 @@ local function buildPlainHubUI(onRefresh, onKill)
             if not okT then
                 rejoinBusy = false
                 if rejoinFailConn then pcall(function() rejoinFailConn:Disconnect() end); rejoinFailConn = nil end
-                if RejoinBtn and RejoinBtn.Parent then
-                    RejoinBtn.Text = "⚠️ Rejoin Error — Tap to Retry"
-                end
+                RejoinBtn.Text = "⚠️ Rejoin Error — Tap Retry"
             end
-        end
-
-        bindSetTap(RejoinBtn, function()
-            Core.playMeowSFX()
-            if rejoinBusy then return end
-            rejoinBusy = true
-            rejoinRetries = 0
-            RejoinBtn.Text = "⏳ Rejoining Exact Server (JobId)..."
-            attemptExactRejoin()
         end)
     end
 
