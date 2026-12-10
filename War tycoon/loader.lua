@@ -216,15 +216,21 @@ local function unlockTableForWrite(tbl)
     return not (table and table.isfrozen and table.isfrozen(tbl))
 end
 
--- Race-free metamethod hooker: supports both hookmetamethod/hookfunction AND Solara 3.0 rawget/setreadonly/rawset!
--- Accepts either a plain hook fn(self, ...) OR a factory(origFn) when isFactory == true so origFn is bound BEFORE rawset!
+-- Zero-recursion, race-free metamethod hooker for BOTH Mobile (Arceus X / Delta / Codex) AND PC (Solara 3.0 / Wave)!
+-- When isFactory == true, fn(box) receives a table where box[1] is bound to the TRUE trampoline (for hookmetamethod/hookfunction)
+-- or pre-bound to the original function BEFORE rawset (for Solara 3.0). Prevents in-place hookfunction infinite recursion!
 local function safeHookMetamethod(obj, method, fn, isFactory)
-    if hookmetamethod and not isFactory then
-        local ok, orig = pcall(hookmetamethod, obj, method, newcclosure(fn))
-        if ok and type(orig) == "function" then
-            return orig
+    local box = {}
+    -- Path 1: Native hookmetamethod (Mobile Arceus X / Delta / Codex / PC full-hook executors)
+    if hookmetamethod then
+        local targetFn = isFactory and fn(box) or fn
+        local ok, tramp = pcall(hookmetamethod, obj, method, newcclosure(targetFn))
+        if ok and type(tramp) == "function" then
+            box[1] = tramp
+            return tramp
         end
     end
+    -- Path 2 & 3: getrawmetatable + hookfunction OR rawset (Solara 3.0)
     if getrawmetatable then
         local okMt, mt = pcall(getrawmetatable, obj)
         if okMt and type(mt) == "table" then
@@ -233,16 +239,20 @@ local function safeHookMetamethod(obj, method, fn, isFactory)
                 pcall(function() orig = mt[method] end)
             end
             if type(orig) == "function" then
-                local targetFn = isFactory and fn(orig) or fn
                 if hookfunction then
+                    local targetFn = isFactory and fn(box) or fn
                     if setreadonly then pcall(setreadonly, mt, false) end
-                    local okH, hOrig = pcall(hookfunction, orig, newcclosure(targetFn))
-                    if setreadonly then pcall(setreadonly, mt, true) end
-                    if okH and type(hOrig) == "function" then
-                        return hOrig
+                    local okH, tramp = pcall(hookfunction, orig, newcclosure(targetFn))
+                    if okH and type(tramp) == "function" then
+                        box[1] = tramp
+                        if setreadonly then pcall(setreadonly, mt, true) end
+                        return tramp
                     end
-                end
-                if setreadonly then
+                    if setreadonly then pcall(setreadonly, mt, true) end
+                elseif setreadonly then
+                    -- Solara 3.0 path (no hookfunction): orig is NOT overwritten in-place, so pre-bind box[1] = orig!
+                    box[1] = orig
+                    local targetFn = isFactory and fn(box) or fn
                     local wrapped = newcclosure(targetFn)
                     local okSet = pcall(function()
                         setreadonly(mt, false)
@@ -6737,8 +6747,9 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.lastLmbTime = now
     end
     LiveHookRefs.infantryFiring = lmbHeld or ((now - (LiveHookRefs.lastLmbTime or -100)) <= 0.35)
-    -- Precompute infantry target every frame when Silent Aim is ON (powers Solara 3.0 Raycast/Mouse Silent Aim!)
-    if Config.Active and Env.sneeky_silent_aim and cam then
+    -- Precompute infantry target on foot ONLY on no-hook executors (Solara 3.0);
+    -- on Mobile/full-hook executors, ActiveCast.new resolves target directly on shot with ZERO per-frame raycast overhead!
+    if Config.Active and Env.sneeky_silent_aim and (type(hookfunction) ~= "function") and cam then
         local getterInf = Env.__YUI_SILENT_GET_TARGET
         if getterInf then
             local iPart, _, iChar, iPlr, iMode, iVeh = getterInf(LiveHookRefs.camPos, false, false)
@@ -7265,9 +7276,16 @@ local function applyPhysicalTurretOverride()
     local originPos = VehicleAimState.origin or activeAimPos
     local now = M.clock()
 
-    -- 1. Replicate exact enemy aim to War Tycoon's TurretAim & WirePos remotes whenever __namecall isn't natively hooked!
+    -- On Mobile/Full-Hook executors where __namecall + __index are natively hooked,
+    -- War Tycoon's own turret script already aims at the enemy through ViewportPointToRay / Mouse.Hit / TurretAim!
+    -- Only run direct physical joint & remote overrides on no-hook executors (Solara 3.0) to keep mobile silky-smooth!
     local hasRealNcHook = (RocketProxyStats.legacyHooked == true and type(getnamecallmethod) == "function")
-    if not hasRealNcHook and (now - (VehicleAimState.lastDirectRemoteT or 0)) >= 0.025 then
+    if hasRealNcHook then
+        return
+    end
+
+    -- 1. Replicate exact enemy aim to War Tycoon's TurretAim & WirePos remotes (~40Hz, zero camera lock)
+    if (now - (VehicleAimState.lastDirectRemoteT or 0)) >= 0.025 then
         VehicleAimState.lastDirectRemoteT = now
         if type(LiveHookRefs.turretAimRemotes) == "table" then
             for rem, _ in pairs(LiveHookRefs.turretAimRemotes) do
@@ -8230,15 +8248,20 @@ local function enableLegacyRocketMetamethodHook()
         return true
     end
 
-    local oldNc = safeHookMetamethod(game, "__namecall", function(origNc)
+    local isFullHookExec = (type(hookfunction) == "function")
+    local oldNc = safeHookMetamethod(game, "__namecall", function(ncBox)
         return function(self, ...)
+            local origNc = ncBox[1]
+            if not origNc then return end
             if checkcaller() or inInternalRay or not getnamecallmethod then
                 return origNc(self, ...)
             end
             local method = getnamecallmethod()
+            -- On Mobile/Full-Hook executors, skip heavy Raycast interception (ActiveCast.new already redirects 100% of bullets with zero lag!)
             if method ~= "InvokeServer" and method ~= "FireServer"
                 and method ~= "ViewportPointToRay" and method ~= "ScreenPointToRay"
-                and method ~= "GetMouseLocation" and method ~= "Raycast" then
+                and method ~= "GetMouseLocation"
+                and (isFullHookExec or method ~= "Raycast") then
                 return origNc(self, ...)
             end
             local h = Env.__YUI_WT_NC_HANDLER_V36
@@ -8249,9 +8272,13 @@ local function enableLegacyRocketMetamethodHook()
         end
     end, true)
 
-    local oldIdx = safeHookMetamethod(game, "__index", function(origIdx)
+    local oldIdx = safeHookMetamethod(game, "__index", function(idxBox)
         return function(self, k)
-            if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target" and k ~= "X" and k ~= "Y") then
+            local origIdx = idxBox[1]
+            if not origIdx then return end
+            -- Never intercept hot X/Y keys on Mobile/Full-Hook executors (saves tens of thousands of calls/sec!)
+            if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target"
+                and (isFullHookExec or (k ~= "X" and k ~= "Y"))) then
                 return origIdx(self, k)
             end
             local h = Env.__YUI_WT_IDX_HANDLER_V36
@@ -8771,22 +8798,31 @@ local function setupWarTycoonBulletHook()
         local origFn = rawget(tbl, key)
         if type(origFn) ~= "function" then return false end
 
+        if type(hookfunction) == "function" then
+            local tramp
+            local okH, oldFn = pcall(function()
+                return clonefunction(hookfunction(origFn, newcclosure(function(caster, origin, direction, velocity, castDataPacket, ...)
+                    local handler = Env.__YUI_AC_HANDLER
+                    if handler then
+                        return handler(tramp, caster, origin, direction, velocity, castDataPacket, ...)
+                    end
+                    return tramp(caster, origin, direction, velocity, castDataPacket, ...)
+                end)))
+            end)
+            if okH and type(oldFn) == "function" then
+                tramp = oldFn
+                return true
+            end
+            return false
+        end
+
+        -- Solara 3.0 direct table-patch path (origFn is never overwritten in-place)
         local wrappedFn = function(caster, origin, direction, velocity, castDataPacket, ...)
             local handler = Env.__YUI_AC_HANDLER
             if handler then
                 return handler(origFn, caster, origin, direction, velocity, castDataPacket, ...)
             end
             return origFn(caster, origin, direction, velocity, castDataPacket, ...)
-        end
-
-        if type(hookfunction) == "function" then
-            local okH, oldFn = pcall(function()
-                return clonefunction(hookfunction(origFn, newcclosure(wrappedFn)))
-            end)
-            if okH and type(oldFn) == "function" then
-                origFn = oldFn
-                return true
-            end
         end
 
         if unlockTableForWrite(tbl) then
@@ -8816,9 +8852,10 @@ local function setupWarTycoonBulletHook()
         return false
     end
 
-    -- Also patch FastCastRedux.Fire (same 5-arg signature: self, origin, direction, velocity, castDataPacket)
-    -- Uses shared inAcHandler re-entrancy guard so shots are intercepted ONCE with zero double-processing on Solara 3.0!
+    -- Patch FastCastRedux.Fire ONLY when hookfunction is unavailable (Solara 3.0);
+    -- on Mobile/full-hook executors, hooking ActiveCast.new alone intercepts 100% of bullets cleanly!
     local function hookSingleFastCastModule(fcMod)
+        if type(hookfunction) == "function" then return false end
         if not (fcMod and fcMod:IsA("ModuleScript")) then return false end
         if hookedMods[fcMod] then return true end
         local okReq, fc = pcall(require, fcMod)
@@ -8850,7 +8887,7 @@ local function setupWarTycoonBulletHook()
             if inst:IsA("ModuleScript") then
                 if inst.Name == "ActiveCast" then
                     hookSingleActiveCastModule(inst)
-                elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
+                elseif type(hookfunction) ~= "function" and (inst.Name == "FastCastRedux" or inst.Name == "FastCast") then
                     hookSingleFastCastModule(inst)
                 end
             end
@@ -8861,7 +8898,7 @@ local function setupWarTycoonBulletHook()
         if inst:IsA("ModuleScript") then
             if inst.Name == "ActiveCast" then
                 task.defer(hookSingleActiveCastModule, inst)
-            elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
+            elseif type(hookfunction) ~= "function" and (inst.Name == "FastCastRedux" or inst.Name == "FastCast") then
                 task.defer(hookSingleFastCastModule, inst)
             end
         end
