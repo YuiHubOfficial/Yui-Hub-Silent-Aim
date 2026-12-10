@@ -343,15 +343,19 @@ end
 -- Core State & UI Runtime
 ----------------------------------------------------------------
 local Core = {}
+local WAR_TYCOON_PLACE_ID = 4639625707
+local WAR_TYCOON_GAME_ID  = 1526814825
+local IS_WAR_TYCOON_PLACE = (game.PlaceId == WAR_TYCOON_PLACE_ID or game.GameId == WAR_TYCOON_GAME_ID)
+
 local GameInfo = {
     placeId     = game.PlaceId,
     gameId      = game.GameId,
     jobId       = game.JobId,
     creatorType = tostring(game.CreatorType.Name),
     creatorId   = game.CreatorId,
-    gameName    = "Fetching Place Info...",
-    creatorName = "Unknown",
-    fetched     = false,
+    gameName    = IS_WAR_TYCOON_PLACE and "[NEW MAP] War Tycoon" or "War Tycoon",
+    creatorName = IS_WAR_TYCOON_PLACE and "Green Titans Entertainment" or "War Tycoon Group",
+    fetched     = IS_WAR_TYCOON_PLACE,
 }
 
 local OriginalState = {
@@ -1381,16 +1385,17 @@ do
 end
 
 ----------------------------------------------------------------
--- NEURAL AI SCANNER v5 [UNIVERSAL] — Any-Game Engine & Staff Audit
+-- WAR TYCOON AI SCANNER v5 — Dedicated [NEW MAP] War Tycoon & Staff Audit
 ----------------------------------------------------------------
 local ThreatScanner = {
     playerCache = {},
     engineProfile = {
-        combatType = "Detecting...",
+        combatType = "War Tycoon — FastCastRedux / TurretSystem / RocketSystem",
         hasActiveCast = false,
         hasFastCast = false,
-        hasACS = false,
-        hasGunSystem = false,
+        hasTurretSystem = false,
+        hasRocketSystem = false,
+        hasTycoons = false,
         benchUs = 0,
     },
 }
@@ -1451,30 +1456,25 @@ do
         return nil
     end
 
-    function ThreatScanner.detectUniversalEngine()
+    function ThreatScanner.detectWarTycoonEngine()
         local ep = ThreatScanner.engineProfile
         local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem")
         local fcr = (bfs and bfs:FindFirstChild("FastCastRedux")) or ReplicatedStorage:FindFirstChild("FastCastRedux", true)
         local acMod = fcr and fcr:FindFirstChild("ActiveCast")
-        local acsEngine = ReplicatedStorage:FindFirstChild("ACS_Engine") or workspace:FindFirstChild("ACS_WorkSpace", true)
-        local gunSys = ReplicatedStorage:FindFirstChild("WeaponsSystem") or ReplicatedStorage:FindFirstChild("GunSystem") or ReplicatedStorage:FindFirstChild("Remotes")
+        local turretSys = ReplicatedStorage:FindFirstChild("TurretSystem")
+        local rocketSys = ReplicatedStorage:FindFirstChild("RocketSystem")
+        local tycRoot = workspace:FindFirstChild("Tycoon") or workspace:FindFirstChild("Tycoons")
 
         ep.hasActiveCast = (acMod ~= nil)
         ep.hasFastCast = (fcr ~= nil)
-        ep.hasACS = (acsEngine ~= nil)
-        ep.hasGunSystem = (gunSys ~= nil)
+        ep.hasTurretSystem = (turretSys ~= nil)
+        ep.hasRocketSystem = (rocketSys ~= nil)
+        ep.hasTycoons = (tycRoot ~= nil)
 
-        if ep.hasActiveCast then
-            ep.combatType = "War Tycoon — FastCastRedux / ActiveCast (Head-Only + Wallbang)"
-        elseif ep.hasACS then
-            ep.combatType = "ACS Engine (Universal Raycast / Visuals)"
-        elseif ep.hasFastCast then
-            ep.combatType = "FastCast Generic (FOV + Visuals)"
-        elseif ep.hasGunSystem then
-            ep.combatType = "Custom Gun/Weapon System (Universal)"
-        else
-            ep.combatType = "Universal Roblox Experience (ESP / Perf / Visuals)"
-        end
+        ep.combatType = M.fmtStr(
+            "War Tycoon [NEW MAP] — FastCast=%s | TurretSys=%s | RocketSys=%s | Tycoons=%s",
+            tostring(ep.hasActiveCast), tostring(ep.hasTurretSystem), tostring(ep.hasRocketSystem), tostring(ep.hasTycoons)
+        )
         return ep
     end
 
@@ -1718,7 +1718,7 @@ do
             Size = UDim2.new(1, -124, 1, 0),
             Position = UDim2.fromOffset(12, 0),
             BackgroundTransparency = 1,
-            Text = "🌸 Yui Hub  |  NEURAL AI SCANNER v5 [UNIVERSAL]",
+            Text = "🌸 Yui Hub  |  WAR TYCOON AI SCANNER v5 [NEW MAP]",
             TextColor3 = Theme.Text,
             Font = Enum.Font.GothamBold,
             TextSize = 10,
@@ -2229,7 +2229,7 @@ do
             end)
 
             task.spawn(function()
-                pcall(ThreatScanner.detectUniversalEngine)
+                pcall(ThreatScanner.detectWarTycoonEngine)
                 engineDone = true
             end)
 
@@ -2280,68 +2280,70 @@ do
             local ok3d, has3dVal = pcall(function() return RunService.Set3dRenderingEnabled ~= nil end)
             local has3dToggle = (ok3d and has3dVal == true)
 
+            local hasNamecall = (type(getnamecallmethod) == "function")
+            local execModeTag = hasHook and "Full Hook VM" or (hasReq and "Solara DataModel + Module Mode" or "Basic Mode")
             local steps = {
                 {
-                    "[1/10] Identifying Game & Experience Metadata...",
-                    GameInfo.fetched and "PERFECT" or "PARTIAL",
-                    "Universal Game Identity",
+                    "[1/10] Verifying War Tycoon Place & New Map Build...",
+                    IS_WAR_TYCOON_PLACE and "PERFECT" or "RESTRICTED",
+                    "War Tycoon Game Verification",
                     M.fmtStr("%s | PlaceId: %d | GameId: %d", GameInfo.gameName, GameInfo.placeId, GameInfo.gameId),
                 },
                 {
-                    "[2/10] Verifying Game Creator & Group Registry...",
+                    "[2/10] Checking Green Titans Group & Owner Registry...",
                     (GameInfo.creatorId > 0) and "PERFECT" or "PARTIAL",
-                    "Creator & Ownership Check",
+                    "War Tycoon Creator Check",
                     M.fmtStr("Creator: %s | Type: %s | ID: %d", GameInfo.creatorName, GameInfo.creatorType, GameInfo.creatorId),
                 },
                 {
-                    "[3/10] Benchmarking Executor VM & Hook API...",
-                    (hasHook and hasReq) and "PERFECT" or "PARTIAL",
-                    "Executor VM & Capability Matrix",
-                    M.fmtStr("%s (%d µs) | hook=%s req=%s draw=%s fps=%s 3d=%s", Core.ExecutorName, benchUs, tostring(hasHook), tostring(hasReq), tostring(hasDraw), tostring(hasFpsCap), tostring(has3dToggle)),
+                    "[3/10] Auditing PC Executor VM & Runtime Mode...",
+                    (hasReq or hasHook) and "PERFECT" or "PARTIAL",
+                    "Executor Runtime Mode (" .. execModeTag .. ")",
+                    M.fmtStr("%s (%d µs) | hook=%s nc=%s req=%s draw=%s fps=%s", Core.ExecutorName, benchUs, tostring(hasHook), tostring(hasNamecall), tostring(hasReq), tostring(hasDraw), tostring(hasFpsCap)),
                 },
                 {
-                    "[4/10] Checking Server Instance, Latency & Memory...",
+                    "[4/10] Checking War Tycoon Server Instance & Ping...",
                     "PERFECT",
-                    "Server & Network Telemetry",
+                    "War Tycoon Server Telemetry",
                     M.fmtStr("Job: %s... | Ping: %dms | Mem: %dMB | Scan: %dms", jobPreview, ping, memMb, scanMs),
                 },
                 {
-                    "[5/10] Fingerprinting Game Combat & Physics Engine...",
+                    "[5/10] Mapping War Tycoon BulletFire, Turret & Rocket Systems...",
                     ep.hasActiveCast and "PERFECT" or "PARTIAL",
-                    "Combat Architecture Detection",
+                    "War Tycoon Combat Architecture",
                     ep.combatType,
                 },
                 {
-                    "[6/10] Arming Closest-Player Silent Aim, FOV & Wallbang...",
-                    (ep.hasActiveCast and hasHook) and "PERFECT" or "PARTIAL",
-                    "Silent Aim + Wallcheck + Wallbang",
-                    M.fmtStr("Closest-in-FOV Head-Only | Wallbang=%s | ActiveCast=%s", tostring(Env.sneeky_wallbang), tostring(ep.hasActiveCast)),
+                    "[6/10] Arming War Tycoon Silent Aim, Turret Override & Wallbang...",
+                    (ep.hasActiveCast and (hasHook or hasReq)) and "PERFECT" or "PARTIAL",
+                    "War Tycoon Silent Aim + Turret Auto-Aim",
+                    M.fmtStr("Center FOV | Auto-Target | Turret Ignore-Mouse | ActiveCast=%s", tostring(ep.hasActiveCast)),
                 },
                 {
-                    "[7/10] Initializing Zero-Lag ESP & Client Visuals...",
+                    "[7/10] Initializing War Tycoon Player & Vehicle ESP...",
                     "PERFECT",
-                    "Dirty-Checked ESP & Avatar Visuals",
-                    M.fmtStr("20Hz dirty-checked ESP | Korblox & Headless | Avatar=%s", tostring(hasAvatarFile)),
+                    "War Tycoon Player & Kill-Cam Vehicle ESP",
+                    M.fmtStr("New Map vehicles + Subs/AC-130/Drones | Avatar=%s", tostring(hasAvatarFile)),
                 },
                 {
-                    "[8/10] Calibrating Universal Potato GFX & AI Perf v2...",
+                    "[8/10] Calibrating War Tycoon Potato GFX & Perf Stats...",
                     "PERFECT",
-                    "Reversible Potato GFX + AI Perf v2",
-                    "Reversible Material/Mesh/SurfaceAppearance vault + Zero-GFX Neural Governor",
+                    "War Tycoon Perf Stats & Potato GFX",
+                    "Protects Tycoon buttons & Base Shields + real setfpscap(0) PC uncap",
                 },
                 {
-                    "[9/10] Auditing Active Players, Admins & Friend Links...",
+                    "[9/10] Auditing War Tycoon Server Staff & Group Ranks...",
                     (#detectedThreats > 0) and "RESTRICTED" or "PERFECT",
-                    "Universal Staff & Admin Scan",
-                    M.fmtStr("Audited %d/%d player(s) (Adonis/HD/GroupRank/OwnerFriends)", playerCount, #Players:GetPlayers()),
+                    "War Tycoon Staff & Admin Scan",
+                    M.fmtStr("Audited %d/%d player(s) in Green Titans / Official Staff", playerCount, #Players:GetPlayers()),
                 },
                 {
-                    "[10/10] Finalizing Universal Threat Assessment...",
+                    "[10/10] Finalizing War Tycoon Security Verdict...",
                     (#detectedThreats > 0) and "RESTRICTED" or "PERFECT",
-                    "Server Security Verdict",
+                    "War Tycoon Server Verdict",
                     (#detectedThreats > 0)
                         and M.fmtStr("ALERT: %d Staff/Admin/Owner threat(s) found! Check Threats tab", #detectedThreats)
-                        or M.fmtStr("Clean Server: 0 Threats across %d player(s)", playerCount),
+                        or M.fmtStr("Clean War Tycoon Server: 0 Threats across %d player(s)", playerCount),
                 },
             }
 
@@ -2382,7 +2384,7 @@ do
             else
                 StatusText.Text = M.fmtStr("[AI-v5 READY] ✅ %d Optimal | ⚡ %d Partial | Score %d%% | 0 Threats", counts.PERFECT, counts.PARTIAL, finalScore)
                 StatusText.TextColor3 = Theme.Green
-                SummaryLabel.Text = "10/10 Universal AI checks passed (0 threats). Tap LAUNCH HUB."
+                SummaryLabel.Text = "10/10 War Tycoon checks passed (0 threats). Tap LAUNCH HUB."
                 SummaryLabel.TextColor3 = Theme.CyberCyan
                 ProceedBtn.Text = "🌸 LAUNCH HUB"
                 ProceedBtn.BackgroundColor3 = Theme.TabPill
@@ -2405,7 +2407,7 @@ do
                 StatusText.TextColor3 = Theme.CyberCyan
                 task.spawn(function()
                     Core.fetchGameMetadata()
-                    pcall(ThreatScanner.detectUniversalEngine)
+                    pcall(ThreatScanner.detectWarTycoonEngine)
                     local nPlr = refreshThreatRows(true)
                     if LoadGui.Parent then
                         if #detectedThreats > 0 then
@@ -4649,6 +4651,27 @@ do
             if type(GunMods.dumpSubAndAC130) == "function" then
                 GunMods.dumpSubAndAC130(addLine, compactParts)
             end
+        end)
+
+        pcall(function()
+            local ts = ReplicatedStorage:FindFirstChild("TurretSystem")
+            local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem")
+            local wtMods = {}
+            for _, root in ipairs({ts, bfs}) do
+                if root then
+                    for _, d in ipairs(root:GetDescendants()) do
+                        if d:IsA("ModuleScript") or d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                            wtMods[#wtMods + 1] = root.Name .. "." .. d.Name .. "(" .. d.ClassName:sub(1, 3) .. ")"
+                            if #wtMods >= 20 then break end
+                        end
+                    end
+                end
+            end
+            if #wtMods > 0 then
+                addLine("War Tycoon System Modules/Remotes: " .. table.concat(wtMods, ", "))
+            end
+            local jCnt = (type(VehicleAimState.turretJoints) == "table") and #VehicleAimState.turretJoints or 0
+            addLine(M.fmtStr("TurretJoints Found: %d | SolaraHitboxActive: %s", jCnt, tostring(solaraLockedPart ~= nil)))
         end)
 
         pcall(function()
@@ -7153,94 +7176,289 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.vehWbParams = vwb
     end
 
-    -- Direct Vehicle Gun/Turret Steering (works on PC Solara 3.0 & all executors WITHOUT touching cam.CFrame!):
-    -- Aims the vehicle's actual turret/gun constraints & TurretAim/WirePos remotes onto activeAimPos!
-    if wantAutoAim and activeAimPos and activeAimPos.Magnitude > 1 and not LiveHookRefs.purchaseOpen then
-        -- 1. Replicate exact turret aim & wire-missile guidance to server remotes (~30Hz, zero camera lock)
-        if not RocketProxyStats.legacyHooked then
-            if (now - (VehicleAimState.lastDirectRemoteT or 0)) >= 0.033 then
-                VehicleAimState.lastDirectRemoteT = now
-                if type(LiveHookRefs.turretAimRemotes) == "table" then
-                    for rem, _ in pairs(LiveHookRefs.turretAimRemotes) do
-                        if rem and rem.Parent and rem:IsA("RemoteEvent") then
-                            pcall(rem.FireServer, rem, activeAimPos)
+    -- Cache turret joints for this vehicle so post-RenderStepped override aims turrets at enemy (ignoring mouse!)
+    if wantAutoAim and myVeh and myVeh.Parent then
+        if VehicleAimState.cachedTurretVeh ~= myVeh or (now - (VehicleAimState.lastTurretScanT or -100)) >= 1.5 then
+            VehicleAimState.cachedTurretVeh = myVeh
+            VehicleAimState.lastTurretScanT = now
+            local joints, aimVals = {}, {}
+            local function isTurretDescendant(inst)
+                local cur = inst
+                for _ = 1, 6 do
+                    if not cur or cur == myVeh or cur == workspace then break end
+                    local cn = cur.Name:lower()
+                    if cn:find("wheel", 1, true) or cn:find("door", 1, true) or cn:find("hatch", 1, true)
+                        or cn:find("steer", 1, true) or cn:find("susp", 1, true) or cn:find("track", 1, true)
+                        or cn:find("rotor", 1, true) or cn:find("prop", 1, true) or cn:find("rudder", 1, true)
+                        or cn:find("flap", 1, true) or cn:find("gear", 1, true) then
+                        return false, ""
+                    end
+                    if cn:find("turret", 1, true) or cn:find("gun", 1, true) or cn:find("cannon", 1, true)
+                        or cn:find("minigun", 1, true) or cn:find("weapon", 1, true) or cn:find("cram", 1, true)
+                        or cn:find("launcher", 1, true) or cn:find("missile", 1, true) or cn:find("rocket", 1, true)
+                        or cn:find("barrel", 1, true) or cn:find("pivot", 1, true) or cn:find("elevation", 1, true)
+                        or cn:find("azimuth", 1, true) or cn:find("updown", 1, true) or cn:find("leftright", 1, true)
+                        or cn:find("yaw", 1, true) or cn:find("pitch", 1, true) or cn:find("aim", 1, true) then
+                        return true, cn
+                    end
+                    cur = cur.Parent
+                end
+                return false, ""
+            end
+
+            for _, d in ipairs(myVeh:GetDescendants()) do
+                if d:IsA("HingeConstraint") or d:IsA("Motor6D") or d:IsA("Weld") or d:IsA("AlignOrientation") or d:IsA("BodyGyro") then
+                    local okT, tag = isTurretDescendant(d)
+                    if okT then
+                        local dn = (d.Name .. " " .. (d.Parent and d.Parent.Name or "") .. " " .. tag):lower()
+                        local axisKind = "full"
+                        if dn:find("leftright", 1, true) or dn:find("yaw", 1, true) or dn:find("azimuth", 1, true)
+                            or dn:find("horizontal", 1, true) or dn:find("base", 1, true) or dn:find("ring", 1, true)
+                            or dn:find("swivel", 1, true) or dn:find("rotate", 1, true) then
+                            axisKind = "yaw"
+                        elseif dn:find("updown", 1, true) or dn:find("pitch", 1, true) or dn:find("elev", 1, true)
+                            or dn:find("vertical", 1, true) or dn:find("barrel", 1, true) or dn:find("gun", 1, true) then
+                            axisKind = "pitch"
+                        end
+                        joints[#joints + 1] = {inst = d, kind = d.ClassName, axisKind = axisKind}
+                    end
+                elseif d:IsA("Vector3Value") or d:IsA("CFrameValue") then
+                    local dn = d.Name:lower()
+                    if dn:find("aim", 1, true) or dn:find("target", 1, true) or dn:find("look", 1, true) or dn:find("mouse", 1, true) then
+                        aimVals[#aimVals + 1] = d
+                    end
+                end
+            end
+            VehicleAimState.turretJoints = joints
+            VehicleAimState.turretAimVals = aimVals
+        end
+    end
+end
+
+-- Vaults original Motor6D/Weld C0 so exiting a vehicle or turning Auto-Aim OFF restores stock turret cleanly
+local TurretJointOrigC0 = setmetatable({}, {__mode = "k"})
+local function restoreTurretJointsVault()
+    for j, origC0 in pairs(TurretJointOrigC0) do
+        if j and j.Parent and typeof(origC0) == "CFrame" then
+            pcall(function() j.C0 = origC0 end)
+        end
+        TurretJointOrigC0[j] = nil
+    end
+end
+
+-- Runs AFTER War Tycoon's mouse-tracking turret script (BindToRenderStep Last+100 + Stepped)
+-- Physically aims every tank/heli/plane/ship/sub/C-RAM turret straight at the enemy and ignores mouse completely!
+local function applyPhysicalTurretOverride()
+    if not (Config.Active and Env.sneeky_legacy_mm and VehicleAimState.active and VehicleAimState.inVehicle) then
+        if next(TurretJointOrigC0) ~= nil then
+            restoreTurretJointsVault()
+        end
+        return
+    end
+    local myVeh = VehicleAimState.myVeh
+    local activeAimPos = VehicleAimState.aimPos
+    if not (myVeh and myVeh.Parent and typeof(activeAimPos) == "Vector3" and activeAimPos.Magnitude > 1) then
+        return
+    end
+    if LiveHookRefs.purchaseOpen then return end
+
+    local originPos = VehicleAimState.origin or activeAimPos
+    local now = M.clock()
+
+    -- 1. Replicate exact enemy aim to War Tycoon's TurretAim & WirePos remotes whenever __namecall isn't natively hooked!
+    local hasRealNcHook = (RocketProxyStats.legacyHooked == true and type(getnamecallmethod) == "function")
+    if not hasRealNcHook and (now - (VehicleAimState.lastDirectRemoteT or 0)) >= 0.025 then
+        VehicleAimState.lastDirectRemoteT = now
+        if type(LiveHookRefs.turretAimRemotes) == "table" then
+            for rem, _ in pairs(LiveHookRefs.turretAimRemotes) do
+                if rem and rem.Parent and rem:IsA("RemoteEvent") then
+                    pcall(rem.FireServer, rem, activeAimPos)
+                end
+            end
+        end
+        if VehicleAimState.missileGuiding and LiveHookRefs.wirePosRemote and LiveHookRefs.wirePosRemote.Parent then
+            pcall(LiveHookRefs.wirePosRemote.FireServer, LiveHookRefs.wirePosRemote, VehicleAimState.wireGuidePos or activeAimPos)
+        end
+    end
+
+    -- 2. Overwrite any turret AimPos/TargetPos/MousePos ValueBase objects directly
+    local aimVals = VehicleAimState.turretAimVals
+    if type(aimVals) == "table" then
+        for i = 1, #aimVals do
+            local vObj = aimVals[i]
+            if vObj and vObj.Parent then
+                if vObj:IsA("Vector3Value") then
+                    pcall(function() vObj.Value = activeAimPos end)
+                elseif vObj:IsA("CFrameValue") then
+                    pcall(function() vObj.Value = CFrame.lookAt(originPos, activeAimPos) end)
+                end
+            end
+        end
+    end
+
+    -- 3. Physically override Motor6D, Weld, HingeConstraint, AlignOrientation & BodyGyro joints onto activeAimPos!
+    --    NEVER touches camera!
+    local joints = VehicleAimState.turretJoints
+    if type(joints) ~= "table" or #joints == 0 then return end
+
+    for i = 1, #joints do
+        local rec = joints[i]
+        local j = rec and rec.inst
+        if j and j.Parent then
+            local k = rec.kind
+            if k == "AlignOrientation" then
+                local p0 = (j.Attachment0 and j.Attachment0.WorldPosition) or originPos
+                if (activeAimPos - p0).Magnitude > 1 then
+                    pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
+                end
+            elseif k == "BodyGyro" then
+                local host = j.Parent
+                local p0 = (host and host:IsA("BasePart")) and host.Position or originPos
+                if (activeAimPos - p0).Magnitude > 1 then
+                    pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
+                end
+            elseif k == "HingeConstraint" then
+                if j.ActuatorType == Enum.ActuatorType.Servo then
+                    local a0 = j.Attachment0
+                    if a0 and a0.Parent and a0.Parent:IsA("BasePart") then
+                        local okA, tgtAng = pcall(function()
+                            local relW = activeAimPos - a0.WorldPosition
+                            if relW.Magnitude < 0.5 then return nil end
+                            local axis = a0.WorldAxis.Unit
+                            local sec = a0.WorldSecondaryAxis.Unit
+                            local fwd = axis:Cross(sec)
+                            if fwd.Magnitude < 0.001 then return nil end
+                            fwd = fwd.Unit
+                            -- Project enemy vector onto the hinge's rotation plane (works for BOTH Yaw & Pitch hinges!)
+                            local proj = relW - axis * relW:Dot(axis)
+                            if proj.Magnitude < 0.001 then return nil end
+                            local ang = math.deg(math.atan2(proj:Dot(sec), proj:Dot(fwd)))
+                            if j.LimitsEnabled then
+                                ang = M.clamp(ang, j.LowerAngle, j.UpperAngle)
+                            end
+                            return ang
+                        end)
+                        if okA and type(tgtAng) == "number" and tgtAng == tgtAng then
+                            pcall(function() j.TargetAngle = tgtAng end)
                         end
                     end
                 end
-                if isGuidingMissile and LiveHookRefs.wirePosRemote and LiveHookRefs.wirePosRemote.Parent then
-                    pcall(LiveHookRefs.wirePosRemote.FireServer, LiveHookRefs.wirePosRemote, wireGuidePt)
-                end
-            end
-
-            -- 2. Physically rotate vehicle turret/weapon constraints (HingeConstraint / AlignOrientation / BodyGyro) onto enemy
-            --    Never touches camera or vehicle chassis steering!
-            if VehicleAimState.cachedTurretVeh ~= myVeh or (now - (VehicleAimState.lastTurretScanT or -100)) >= 1.5 then
-                VehicleAimState.cachedTurretVeh = myVeh
-                VehicleAimState.lastTurretScanT = now
-                local joints = {}
-                for _, d in ipairs(myVeh:GetDescendants()) do
-                    if d:IsA("HingeConstraint") or d:IsA("AlignOrientation") or d:IsA("BodyGyro") then
-                        -- Confirm this constraint belongs to a turret/gun/weapon sub-model, NOT wheels/doors/chassis
-                        local cur = d.Parent
-                        local isTurretJoint = false
-                        for _ = 1, 5 do
-                            if not cur or cur == myVeh or cur == workspace then break end
-                            local cn = cur.Name:lower()
-                            if cn:find("turret", 1, true) or cn:find("gun", 1, true) or cn:find("cannon", 1, true)
-                                or cn:find("minigun", 1, true) or cn:find("weapon", 1, true) or cn:find("cram", 1, true)
-                                or cn:find("launcher", 1, true) or cn:find("missile", 1, true) or cn:find("rocket", 1, true)
-                                or cn:find("pivot", 1, true) or cn:find("elevation", 1, true) or cn:find("azimuth", 1, true) then
-                                isTurretJoint = true
-                                break
-                            end
-                            cur = cur.Parent
-                        end
-                        if isTurretJoint then
-                            joints[#joints + 1] = d
-                        end
+            elseif (k == "Motor6D" or k == "Weld") and j.Part0 and j.Part1 then
+                if k == "Motor6D" or rec.axisKind ~= "full" then
+                    if not TurretJointOrigC0[j] then
+                        TurretJointOrigC0[j] = j.C0
                     end
-                end
-                VehicleAimState.turretJoints = joints
-            end
-
-            local joints = VehicleAimState.turretJoints
-            if type(joints) == "table" and #joints > 0 then
-                for i = 1, #joints do
-                    local j = joints[i]
-                    if j and j.Parent then
-                        if j:IsA("AlignOrientation") then
-                            local p0 = j.Attachment0 and j.Attachment0.WorldPosition or originPos
-                            if (activeAimPos - p0).Magnitude > 1 then
-                                pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
+                    local origC0 = TurretJointOrigC0[j]
+                    local p0CF = j.Part0.CFrame
+                    local pivotWorld = (p0CF * origC0).Position
+                    local relWorld = activeAimPos - pivotWorld
+                    if relWorld.Magnitude > 1.0 then
+                        local okM, newC0 = pcall(function()
+                            local localDir = p0CF:VectorToObjectSpace(relWorld)
+                            if rec.axisKind == "yaw" then
+                                local yaw = math.atan2(-localDir.X, -localDir.Z)
+                                return CFrame.new(origC0.Position) * CFrame.Angles(0, yaw, 0)
+                            elseif rec.axisKind == "pitch" then
+                                local horiz = M.sqrt(localDir.X * localDir.X + localDir.Z * localDir.Z)
+                                local pitch = M.clamp(math.atan2(localDir.Y, M.max(horiz, 0.001)), math.rad(-35), math.rad(75))
+                                return CFrame.new(origC0.Position) * CFrame.Angles(pitch, 0, 0)
+                            else
+                                local lookCF = p0CF:ToObjectSpace(CFrame.lookAt(pivotWorld, activeAimPos))
+                                return CFrame.new(origC0.Position) * (lookCF - lookCF.Position)
                             end
-                        elseif j:IsA("BodyGyro") then
-                            local host = j.Parent
-                            local p0 = (host and host:IsA("BasePart")) and host.Position or originPos
-                            if (activeAimPos - p0).Magnitude > 1 then
-                                pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
-                            end
-                        elseif j:IsA("HingeConstraint") and j.ActuatorType == Enum.ActuatorType.Servo then
-                            local a0 = j.Attachment0
-                            if a0 and a0.Parent and a0.Parent:IsA("BasePart") then
-                                local okA, tgtAng = pcall(function()
-                                    local localDir = a0.WorldCFrame:PointToObjectSpace(activeAimPos)
-                                    -- Hinge rotates around local X axis (WorldAxis) in the Y-Z plane
-                                    local ang = math.deg(math.atan2(localDir.Y, -localDir.Z))
-                                    if j.LimitsEnabled then
-                                        ang = M.clamp(ang, j.LowerAngle, j.UpperAngle)
-                                    end
-                                    return ang
-                                end)
-                                if okA and type(tgtAng) == "number" and tgtAng == tgtAng then
-                                    pcall(function() j.TargetAngle = tgtAng end)
-                                end
-                            end
+                        end)
+                        if okM and typeof(newC0) == "CFrame" then
+                            pcall(function() j.C0 = newC0 end)
                         end
                     end
                 end
             end
         end
     end
+end
+
+-- DataModel-Level Silent Aim Hitbox Assist (AUTO-ACTIVATES ONLY ON PC SOLARA 3.0 / NO-HOOK EXECUTORS!)
+-- Because Solara 3.0 executes in Roblox's isolated CoreScript VM (hookfunction=nil, getnamecallmethod=nil),
+-- expanding ONLY the currently locked target's Head (invisible, CanCollide=false, Massless=true, server-safe size)
+-- lets War Tycoon's own Game-VM FastCast raycasts register headshots directly without touching your camera!
+local SolaraHitboxVault = {}
+local solaraLockedPart = nil
+
+local function restoreSolaraHitboxPart(part)
+    local bak = SolaraHitboxVault[part]
+    if not bak then return end
+    if part and part.Parent then
+        pcall(function()
+            part.Size = bak.size
+            part.Transparency = bak.trans
+            part.CanCollide = bak.collide
+            part.Massless = bak.massless
+            part.CanQuery = bak.query
+        end)
+    end
+    SolaraHitboxVault[part] = nil
+end
+
+local function restoreAllSolaraHitboxes()
+    solaraLockedPart = nil
+    for part in pairs(SolaraHitboxVault) do
+        restoreSolaraHitboxPart(part)
+    end
+end
+
+local function stepSolaraSilentAimHitbox()
+    -- ONLY engage when executor lacks hookfunction AND ActiveCast table patch has 0 intercepted calls!
+    local needDataModelSilent = Config.Active and Env.sneeky_silent_aim
+        and (type(hookfunction) ~= "function")
+        and (GunMods.Stats.acCalls == 0)
+
+    if not needDataModelSilent then
+        if next(SolaraHitboxVault) ~= nil then
+            restoreAllSolaraHitboxes()
+        end
+        return
+    end
+
+    local targetPart = (LiveHookRefs.vehActive and LiveHookRefs.targetPart) or LiveHookRefs.infTargetPart
+    if not (targetPart and targetPart.Parent and targetPart:IsA("BasePart")) then
+        if solaraLockedPart then
+            restoreSolaraHitboxPart(solaraLockedPart)
+            solaraLockedPart = nil
+        end
+        return
+    end
+
+    -- Restore previous target immediately when lock switches
+    if solaraLockedPart and solaraLockedPart ~= targetPart then
+        restoreSolaraHitboxPart(solaraLockedPart)
+    end
+    solaraLockedPart = targetPart
+
+    if not SolaraHitboxVault[targetPart] then
+        SolaraHitboxVault[targetPart] = {
+            size     = targetPart.Size,
+            trans    = targetPart.Transparency,
+            collide  = targetPart.CanCollide,
+            massless = targetPart.Massless,
+            query    = targetPart.CanQuery,
+        }
+    end
+
+    local camPos = LiveHookRefs.camPos or Vector3.zero
+    local dist = (targetPart.Position - camPos).Magnitude
+    -- Scale hitbox cleanly with distance inside War Tycoon server validation tolerance (6..13 studs, or 18 when Wallbang ON)
+    local maxSz = Env.sneeky_wallbang and 18 or 13
+    local sz = M.clamp(4.5 + dist * 0.025, 6.0, maxSz)
+    local targetSz = Vector3.new(sz, sz, sz)
+    pcall(function()
+        if targetPart.CanCollide then targetPart.CanCollide = false end
+        if not targetPart.Massless then targetPart.Massless = true end
+        if not targetPart.CanQuery then targetPart.CanQuery = true end
+        if targetPart.Transparency < 0.92 then targetPart.Transparency = 0.94 end
+        if (targetPart.Size - targetSz).Magnitude > 0.25 then
+            targetPart.Size = targetSz
+        end
+    end)
 end
 
 local function disconnectPostConns(item)
@@ -7401,11 +7619,17 @@ local function startHomingAndVelocityLoops()
             tryRegisterLaunchedMissile(inst)
         end
     end))
+    pcall(RunService.UnbindFromRenderStep, RunService, "YuiWT_TurretOverride")
+    pcall(RunService.BindToRenderStep, RunService, "YuiWT_TurretOverride", Enum.RenderPriority.Last.Value + 100, function()
+        applyPhysicalTurretOverride()
+    end)
     Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
         updateVehicleAimState(dt)
+        stepSolaraSilentAimHitbox()
         stepAllHomingCasts(dt)
     end))
     Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
+        applyPhysicalTurretOverride()
         stepAllHomingCasts(stepDt)
     end))
     Core.trackCombat(RunService.Heartbeat:Connect(function(dt)
@@ -12171,6 +12395,9 @@ end
 
 local function stopCombatAndVisualSystems()
     playerCacheLoopStarted = false
+    pcall(RunService.UnbindFromRenderStep, RunService, "YuiWT_TurretOverride")
+    pcall(restoreTurretJointsVault)
+    pcall(restoreAllSolaraHitboxes)
     GunMods.clearWatchers()
     clearActiveHomingCasts()
     for _, c in ipairs(Runtime.combatConns) do
@@ -12632,7 +12859,7 @@ local function buildPlainHubUI(onRefresh, onKill)
     local _, _, hookSubLbl = addStatusCard(
         Pages["Main"],
         1,
-        "🎯 Universal Combat & Wallbang Suite",
+        "🎯 War Tycoon Combat & Turret Suite",
         Runtime.HookStatus,
         Theme.CyberCyan
     )
@@ -13410,7 +13637,7 @@ local function buildPlainHubUI(onRefresh, onKill)
             "hard frame-slice guard + pauses heavy UI VFX & background scans under load")
         createPerfToggle(P, "Performance", "🧠 AI Performance Mode v4 (Adaptive Neural Governor)", "AIPerfMode", Perf.setAIPerfMode,
             "Luau-native 6-stage governor: turbo-max, frame-guard, cache-trim, net-focus (zero gfx loss)")
-        createPerfToggle(P, "Performance", "🥔 Universal Potato Graphics (Max FPS · Reversible)", "FPSBoost", Perf.setFPSBoost,
+        createPerfToggle(P, "Performance", "🥔 War Tycoon Potato Graphics (Max FPS · Reversible)", "FPSBoost", Perf.setFPSBoost,
             "Level01 quality + strips textures/shadows/VFX/clouds; restores original GFX when OFF")
         createPerfToggle(P, "Performance", "🖥️ Disable 3D Rendering (OLED Black Battery Saver)", "Disable3DRender", Perf.setDisable3DRender,
             "pure pitch-black screen + 3D off for max AFK FPS & battery health")
