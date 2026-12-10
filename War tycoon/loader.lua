@@ -216,8 +216,10 @@ local function unlockTableForWrite(tbl)
     return not (table and table.isfrozen and table.isfrozen(tbl))
 end
 
-local function safeHookMetamethod(obj, method, fn)
-    if hookmetamethod then
+-- Race-free metamethod hooker: supports both hookmetamethod/hookfunction AND Solara 3.0 rawget/setreadonly/rawset!
+-- Accepts either a plain hook fn(self, ...) OR a factory(origFn) when isFactory == true so origFn is bound BEFORE rawset!
+local function safeHookMetamethod(obj, method, fn, isFactory)
+    if hookmetamethod and not isFactory then
         local ok, orig = pcall(hookmetamethod, obj, method, newcclosure(fn))
         if ok and type(orig) == "function" then
             return orig
@@ -225,24 +227,34 @@ local function safeHookMetamethod(obj, method, fn)
     end
     if getrawmetatable then
         local okMt, mt = pcall(getrawmetatable, obj)
-        if okMt and type(mt) == "table" and type(mt[method]) == "function" then
-            if hookfunction then
-                if setreadonly then pcall(setreadonly, mt, false) end
-                local okH, orig = pcall(hookfunction, mt[method], newcclosure(fn))
-                if setreadonly then pcall(setreadonly, mt, true) end
-                if okH and type(orig) == "function" then
-                    return orig
+        if okMt and type(mt) == "table" then
+            local orig = rawget(mt, method)
+            if type(orig) ~= "function" then
+                pcall(function() orig = mt[method] end)
+            end
+            if type(orig) == "function" then
+                local targetFn = isFactory and fn(orig) or fn
+                if hookfunction then
+                    if setreadonly then pcall(setreadonly, mt, false) end
+                    local okH, hOrig = pcall(hookfunction, orig, newcclosure(targetFn))
+                    if setreadonly then pcall(setreadonly, mt, true) end
+                    if okH and type(hOrig) == "function" then
+                        return hOrig
+                    end
                 end
-            elseif setreadonly then
-                local orig = mt[method]
-                local wrapped = newcclosure(fn)
-                local okSet = pcall(function()
-                    setreadonly(mt, false)
-                    mt[method] = wrapped
-                    setreadonly(mt, true)
-                end)
-                if okSet and mt[method] == wrapped then
-                    return orig
+                if setreadonly then
+                    local wrapped = newcclosure(targetFn)
+                    local okSet = pcall(function()
+                        setreadonly(mt, false)
+                        rawset(mt, method, wrapped)
+                        setreadonly(mt, true)
+                    end)
+                    if okSet then
+                        local verify = rawget(mt, method)
+                        if verify == wrapped or verify ~= orig then
+                            return orig
+                        end
+                    end
                 end
             end
         end
@@ -617,7 +629,7 @@ do
             end
         end
     end
-    OriginalState.captureOnce()
+    task.defer(OriginalState.captureOnce)
 
     local SuffixMap = {}
     local SuffixPairs = {
@@ -735,7 +747,7 @@ do
             .. le32(RATE * 2) .. le16(2) .. le16(16) .. "data" .. le32(#data) .. data
     end
 
-    task.spawn(function()
+    task.delay(1.8, function()
         pcall(function()
             local getAsset = (type(getcustomasset) == "function" and getcustomasset)
                 or (type(getsynasset) == "function" and getsynasset)
@@ -2227,8 +2239,9 @@ do
             end)
 
             local syncT0 = M.clock()
-            while not (metaDone and engineDone and threatDone) and (M.clock() - syncT0) < 1.55 do
-                task.wait(0.04)
+            -- Instant appearance: cap initial sync to 0.22s; slow HTTP staff checks keep finishing in background
+            while not (metaDone and engineDone and threatDone) and (M.clock() - syncT0) < 0.22 do
+                task.wait(0.02)
             end
 
             threatJoinConn = Players.PlayerAdded:Connect(function(newPlr)
@@ -2332,7 +2345,7 @@ do
                 },
             }
 
-            local stepWait = 0.075
+            local stepWait = 0.015
             for i, st in ipairs(steps) do
                 if not LoadGui.Parent then return end
                 StatusText.Text = st[1]
@@ -4767,11 +4780,15 @@ local cachedFilterList = {}
 local lastFilterRefresh = -100
 local cachedTargetPart, cachedTargetPos, cachedTargetPlayer, cachedTargetChar, cachedTargetMode, cachedTargetVeh, cachedTargetT, cachedTargetOrigin = nil, nil, nil, nil, nil, nil, -100, nil
 
+local inInternalRay = false
 local function raycastInfinite(origin, targetPos, params)
+    inInternalRay = true
     local delta = targetPos - origin
     local totalDist = delta.Magnitude
     if totalDist <= MAX_RAY_SEG then
-        return workspace:Raycast(origin, delta, params)
+        local hit = workspace:Raycast(origin, delta, params)
+        inInternalRay = false
+        return hit
     end
     local unit = delta / totalDist
     local curOrigin = origin
@@ -4781,11 +4798,13 @@ local function raycastInfinite(origin, targetPos, params)
         local segLen = M.min(remaining, MAX_RAY_SEG)
         local hit = workspace:Raycast(curOrigin, unit * segLen, params)
         if hit then
+            inInternalRay = false
             return hit
         end
         curOrigin = curOrigin + unit * segLen
         remaining -= segLen
     end
+    inInternalRay = false
     return nil
 end
 
@@ -6656,6 +6675,17 @@ local function updateVehicleAimState(dt)
         if not LiveHookRefs.localMouse then
             pcall(function() LiveHookRefs.localMouse = Player:GetMouse() end)
         end
+        if not LiveHookRefs.rawLocalMouse then
+            pcall(function()
+                local rawPlrs = game:GetService("Players")
+                local rawLP = rawPlrs and rawPlrs.LocalPlayer
+                if rawLP then LiveHookRefs.rawLocalMouse = rawLP:GetMouse() end
+            end)
+        end
+        if not LiveHookRefs.rawUIS then
+            pcall(function() LiveHookRefs.rawUIS = game:GetService("UserInputService") end)
+        end
+        LiveHookRefs.rawWorkspace = workspace
     end
 
     local cam = workspace.CurrentCamera
@@ -6674,6 +6704,51 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.noFallDamage = (Config.NoFallDamage == true)
     LiveHookRefs.cam = cam
     LiveHookRefs.camPos = (cam and cam.CFrame.Position) or Vector3.zero
+    local myEntryNow = PlayerCache[Player]
+    local myHeadNow = myEntryNow and myEntryNow.head and myEntryNow.head.Parent and myEntryNow.head
+    local myRootNow = myEntryNow and myEntryNow.root and myEntryNow.root.Parent and myEntryNow.root
+    LiveHookRefs.myHeadPos = (myHeadNow and myHeadNow.Position) or LiveHookRefs.camPos
+    LiveHookRefs.myRootPos = (myRootNow and myRootNow.Position) or LiveHookRefs.camPos
+    local lmbHeld = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    if lmbHeld then
+        LiveHookRefs.lastLmbTime = now
+    end
+    LiveHookRefs.infantryFiring = lmbHeld or ((now - (LiveHookRefs.lastLmbTime or -100)) <= 0.35)
+    -- Precompute infantry target every frame when Silent Aim is ON (powers Solara 3.0 Raycast/Mouse Silent Aim!)
+    if Config.Active and Env.sneeky_silent_aim and cam then
+        local getterInf = Env.__YUI_SILENT_GET_TARGET
+        if getterInf then
+            local iPart, _, iChar, iPlr, iMode, iVeh = getterInf(LiveHookRefs.camPos, false, false)
+            if iPart and iPart.Parent then
+                local iEntry = (iPlr and PlayerCache[iPlr]) or (iVeh and VehicleTargetCache[iVeh]) or nil
+                local iAimPos = computeExactBallisticIntercept(LiveHookRefs.camPos, iPart, iEntry, iMode, 4200, Vector3.zero, Vector3.zero, nil)
+                LiveHookRefs.infTargetPart = iPart
+                LiveHookRefs.infAimPos = iAimPos
+                local iScr = cam:WorldToViewportPoint(iAimPos)
+                LiveHookRefs.infOnScreen = (iScr.Z > 0)
+                LiveHookRefs.infScrX = iScr.X
+                LiveHookRefs.infScrY = iScr.Y
+                -- Prebuild Wallbang Include params OUTSIDE __namecall (zero Instance allocation inside __namecall!)
+                if LiveHookRefs.wbParamPart ~= iPart then
+                    local wbp = RaycastParams.new()
+                    wbp.FilterType = Enum.RaycastFilterType.Include
+                    wbp.FilterDescendantsInstances = {iPart}
+                    wbp.IgnoreWater = true
+                    wbp.RespectCanCollide = false
+                    LiveHookRefs.wbParamPart = iPart
+                    LiveHookRefs.wbParams = wbp
+                end
+            else
+                LiveHookRefs.infTargetPart = nil
+                LiveHookRefs.infAimPos = nil
+                LiveHookRefs.infOnScreen = false
+            end
+        end
+    else
+        LiveHookRefs.infTargetPart = nil
+        LiveHookRefs.infAimPos = nil
+        LiveHookRefs.infOnScreen = false
+    end
     LiveHookRefs.mrX = mouseLoc.X
     LiveHookRefs.mrY = mouseLoc.Y
     LiveHookRefs.miX = mouseLoc.X - inset.X
@@ -7060,6 +7135,23 @@ local function updateVehicleAimState(dt)
     LiveHookRefs.allowMouseAim = wantAutoAim
     LiveHookRefs.aimPos = activeAimPos
     LiveHookRefs.exactAimPos = exactIntercept
+    if cam and activeAimPos then
+        local vScr = cam:WorldToViewportPoint(activeAimPos)
+        LiveHookRefs.aimOnScreen = (vScr.Z > 0)
+        LiveHookRefs.aimScrX = vScr.X
+        LiveHookRefs.aimScrY = vScr.Y
+    else
+        LiveHookRefs.aimOnScreen = false
+    end
+    if cPart and cPart.Parent and LiveHookRefs.vehWbPart ~= cPart then
+        local vwb = RaycastParams.new()
+        vwb.FilterType = Enum.RaycastFilterType.Include
+        vwb.FilterDescendantsInstances = {cPart}
+        vwb.IgnoreWater = true
+        vwb.RespectCanCollide = false
+        LiveHookRefs.vehWbPart = cPart
+        LiveHookRefs.vehWbParams = vwb
+    end
 
     -- Direct Vehicle Gun/Turret Steering (works on PC Solara 3.0 & all executors WITHOUT touching cam.CFrame!):
     -- Aims the vehicle's actual turret/gun constraints & TurretAim/WirePos remotes onto activeAimPos!
@@ -7809,21 +7901,54 @@ local function enableLegacyRocketMetamethodHook()
                 return oldNc(self, table.unpack(args, 1, nArgs))
             end
             return oldNc(self, ...)
-        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and refs.autoTurret and refs.vehActive and refs.allowMouseAim and not refs.textBoxFocused and refs.cam and rawequal(self, refs.cam) then
-            local x, y = ...
-            if type(x) == "number" and type(y) == "number" then
-                local dx1, dy1 = x - refs.scX, y - refs.scY
-                local dx2, dy2 = x - refs.vpX, y - refs.vpY
-                local dx3, dy3 = x - refs.mrX, y - refs.mrY
-                local dx4, dy4 = x - refs.miX, y - refs.miY
-                local isCenterRay = ((dx1 * dx1 + dy1 * dy1) <= 40000 or (dx2 * dx2 + dy2 * dy2) <= 40000)
-                local isCursorRay = (not refs.overHub) and ((dx3 * dx3 + dy3 * dy3) <= 40000 or (dx4 * dx4 + dy4 * dy4) <= 40000)
-                if isCenterRay or isCursorRay then
-                    local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+        elseif (method == "ViewportPointToRay" or method == "ScreenPointToRay") and not refs.textBoxFocused and not refs.purchaseOpen and refs.cam and (self == refs.cam or rawequal(self, refs.cam)) then
+            local vehAimOn = refs.autoTurret and refs.vehActive and refs.allowMouseAim and (refs.missileGuiding or not refs.overHub)
+            local infAimOn = (not refs.vehActive) and refs.silentAim and refs.infantryFiring and (refs.infAimPos ~= nil) and (not refs.overHub)
+            if vehAimOn or infAimOn then
+                local aimPt = vehAimOn and (refs.missileGuiding and refs.wireGuidePt or refs.aimPos) or refs.infAimPos
+                if aimPt then
                     local delta = aimPt - refs.camPos
                     local mag = delta.Magnitude
                     if mag > 0.001 then
                         return Ray.new(refs.camPos, delta / mag)
+                    end
+                end
+            end
+        elseif method == "GetMouseLocation" and refs.autoTurret and refs.vehActive and refs.allowMouseAim and refs.aimOnScreen and not refs.overHub and not refs.textBoxFocused and not refs.purchaseOpen then
+            if self == UIS or self == refs.rawUIS or rawequal(self, UIS) or rawequal(self, refs.rawUIS) then
+                return Vector2.new(refs.aimScrX, refs.aimScrY)
+            end
+        elseif method == "Raycast" and not inInternalRay and not refs.purchaseOpen and (self == workspace or self == refs.rawWorkspace or rawequal(self, workspace)) then
+            local rOrigin, rDir, rParams = ...
+            if typeof(rOrigin) == "Vector3" and typeof(rDir) == "Vector3" then
+                local rLen = rDir.Magnitude
+                -- Filter out short wheel/suspension/footstep rays (< 18 studs) and pure downward gravity probes
+                if rLen >= 18 and not (rLen < 90 and rDir.Y < -0.88 * rLen) then
+                    local isNearCam = (rOrigin - refs.camPos).Magnitude <= 14
+                    local isNearChar = (rOrigin - refs.myHeadPos).Magnitude <= 36 or (rOrigin - refs.myRootPos).Magnitude <= 36
+                    local isNearVeh = refs.vehActive and refs.rocketOrigin and (rOrigin - refs.rocketOrigin).Magnitude <= 220
+
+                    -- 1. Vehicle Turret Aim & Bullet Raycast Redirection (follows enemy, never mouse!)
+                    if refs.vehActive and (refs.autoTurret or refs.silentAim) and (isNearCam or isNearVeh) and refs.aimPos then
+                        local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
+                        local d = aimPt - rOrigin
+                        local dm = d.Magnitude
+                        if dm > 0.5 then
+                            local newDir = (d / dm) * M.max(rLen, dm + 10)
+                            local useParams = (refs.wallbang and refs.vehWbParams) or rParams
+                            if setnamecallmethod then setnamecallmethod(method) end
+                            return oldNc(self, rOrigin, newDir, useParams)
+                        end
+                    -- 2. Infantry Silent Aim & Wallbang Raycast Redirection (works natively on PC Solara 3.0!)
+                    elseif (not refs.vehActive) and refs.silentAim and refs.infantryFiring and (isNearCam or isNearChar) and refs.infAimPos then
+                        local d = refs.infAimPos - rOrigin
+                        local dm = d.Magnitude
+                        if dm > 0.5 then
+                            local newDir = (d / dm) * M.max(rLen, dm + 10)
+                            local useParams = (refs.wallbang and refs.wbParams) or rParams
+                            if setnamecallmethod then setnamecallmethod(method) end
+                            return oldNc(self, rOrigin, newDir, useParams)
+                        end
                     end
                 end
             end
@@ -7835,26 +7960,41 @@ local function enableLegacyRocketMetamethodHook()
 
     Env.__YUI_WT_IDX_HANDLER_V36 = function(oldIdx, self, k)
         local refs = Env.__YUI_WT_LIVE_REFS_V36
-        if refs and refs.active and refs.autoTurret and refs.vehActive and refs.allowMouseAim
-            and (refs.missileGuiding or not refs.overHub) and not refs.textBoxFocused and not refs.purchaseOpen
-            and refs.localMouse and rawequal(self, refs.localMouse) then
-            if k == "Target" then
-                if refs.targetPart and refs.targetPart.Parent then
-                    return refs.targetPart
-                end
-                return oldIdx(self, k)
-            end
-            local aimPt = refs.missileGuiding and refs.wireGuidePt or refs.aimPos
-            local delta = aimPt - refs.camPos
-            local mag = delta.Magnitude
-            if mag > 0.001 then
-                local unit = delta / mag
-                if k == "Hit" then
-                    return CFrame.lookAt(aimPt - unit, aimPt)
-                elseif k == "Origin" then
-                    return CFrame.lookAt(refs.camPos, aimPt)
-                else
-                    return Ray.new(refs.camPos, unit)
+        if refs and refs.active and not refs.textBoxFocused and not refs.purchaseOpen then
+            local isMyMouse = (refs.localMouse and (self == refs.localMouse or rawequal(self, refs.localMouse)))
+                or (refs.rawLocalMouse and (self == refs.rawLocalMouse or rawequal(self, refs.rawLocalMouse)))
+            if isMyMouse then
+                local vehAimOn = refs.autoTurret and refs.vehActive and refs.allowMouseAim and (refs.missileGuiding or not refs.overHub)
+                local infAimOn = (not refs.vehActive) and refs.silentAim and refs.infantryFiring and (refs.infAimPos ~= nil) and (not refs.overHub)
+                if vehAimOn or infAimOn then
+                    if k == "Target" then
+                        local tp = vehAimOn and refs.targetPart or refs.infTargetPart
+                        if tp and tp.Parent then return tp end
+                        return oldIdx(self, k)
+                    elseif k == "X" then
+                        if vehAimOn and refs.aimOnScreen then return refs.aimScrX end
+                        if infAimOn and refs.infOnScreen then return refs.infScrX end
+                        return oldIdx(self, k)
+                    elseif k == "Y" then
+                        if vehAimOn and refs.aimOnScreen then return refs.aimScrY end
+                        if infAimOn and refs.infOnScreen then return refs.infScrY end
+                        return oldIdx(self, k)
+                    end
+                    local aimPt = vehAimOn and (refs.missileGuiding and refs.wireGuidePt or refs.aimPos) or refs.infAimPos
+                    if aimPt then
+                        local delta = aimPt - refs.camPos
+                        local mag = delta.Magnitude
+                        if mag > 0.001 then
+                            local unit = delta / mag
+                            if k == "Hit" then
+                                return CFrame.lookAt(aimPt - unit, aimPt)
+                            elseif k == "Origin" then
+                                return CFrame.lookAt(refs.camPos, aimPt)
+                            elseif k == "UnitRay" then
+                                return Ray.new(refs.camPos, unit)
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -7866,34 +8006,37 @@ local function enableLegacyRocketMetamethodHook()
         return true
     end
 
-    local oldNc
-    oldNc = safeHookMetamethod(game, "__namecall", function(self, ...)
-        if checkcaller() or not getnamecallmethod then
-            return oldNc(self, ...)
+    local oldNc = safeHookMetamethod(game, "__namecall", function(origNc)
+        return function(self, ...)
+            if checkcaller() or inInternalRay or not getnamecallmethod then
+                return origNc(self, ...)
+            end
+            local method = getnamecallmethod()
+            if method ~= "InvokeServer" and method ~= "FireServer"
+                and method ~= "ViewportPointToRay" and method ~= "ScreenPointToRay"
+                and method ~= "GetMouseLocation" and method ~= "Raycast" then
+                return origNc(self, ...)
+            end
+            local h = Env.__YUI_WT_NC_HANDLER_V36
+            if h then
+                return h(origNc, self, method, ...)
+            end
+            return origNc(self, ...)
         end
-        local method = getnamecallmethod()
-        if method ~= "InvokeServer" and method ~= "FireServer"
-            and method ~= "ViewportPointToRay" and method ~= "ScreenPointToRay" then
-            return oldNc(self, ...)
-        end
-        local h = Env.__YUI_WT_NC_HANDLER_V36
-        if h then
-            return h(oldNc, self, method, ...)
-        end
-        return oldNc(self, ...)
-    end)
+    end, true)
 
-    local oldIdx
-    oldIdx = safeHookMetamethod(game, "__index", function(self, k)
-        if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target") then
-            return oldIdx(self, k)
+    local oldIdx = safeHookMetamethod(game, "__index", function(origIdx)
+        return function(self, k)
+            if checkcaller() or (k ~= "Hit" and k ~= "UnitRay" and k ~= "Origin" and k ~= "Target" and k ~= "X" and k ~= "Y") then
+                return origIdx(self, k)
+            end
+            local h = Env.__YUI_WT_IDX_HANDLER_V36
+            if h then
+                return h(origIdx, self, k)
+            end
+            return origIdx(self, k)
         end
-        local h = Env.__YUI_WT_IDX_HANDLER_V36
-        if h then
-            return h(oldIdx, self, k)
-        end
-        return oldIdx(self, k)
-    end)
+    end, true)
 
     if oldNc or oldIdx then
         Env.__YUI_WT_MM_V36_HOOKED = true
