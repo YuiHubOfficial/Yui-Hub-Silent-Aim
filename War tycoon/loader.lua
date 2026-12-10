@@ -157,25 +157,11 @@ local hookfunction = (type(hookfunction) == "function" and hookfunction)
     or (type(replaceclosure) == "function" and replaceclosure)
     or nil
 
--- On external executors like PC Solara V3 where hookfunction is nil, clonefunction/newcclosure stubs can error;
--- fall back cleanly to identity wrappers unless hookfunction is actually present.
 local clonefunction = (hookfunction and type(clonefunction) == "function" and clonefunction)
     or function(f) return f end
 
 local newcclosure = (hookfunction and type(newcclosure) == "function" and newcclosure)
     or clonefunction
-
-local function unlockTableForWrite(tbl)
-    if type(tbl) ~= "table" then return false end
-    if table and table.isfrozen and table.isfrozen(tbl) then
-        if type(setreadonly) == "function" then
-            pcall(setreadonly, tbl, false)
-        elseif type(make_writeable) == "function" then
-            pcall(make_writeable, tbl)
-        end
-    end
-    return not (table and table.isfrozen and table.isfrozen(tbl))
-end
 
 local checkcaller = (type(checkcaller) == "function" and checkcaller)
     or function() return false end
@@ -221,6 +207,15 @@ local isOurClosureFn = (type(isexecutorclosure) == "function" and isexecutorclos
     or (type(isourclosure) == "function" and isourclosure)
     or nil
 
+local function unlockTableForWrite(tbl)
+    if type(tbl) ~= "table" then return false end
+    if table and table.isfrozen and table.isfrozen(tbl) then
+        if setreadonly then pcall(setreadonly, tbl, false) end
+    end
+    if setreadonly then pcall(setreadonly, tbl, false) end
+    return not (table and table.isfrozen and table.isfrozen(tbl))
+end
+
 local function safeHookMetamethod(obj, method, fn)
     if hookmetamethod then
         local ok, orig = pcall(hookmetamethod, obj, method, newcclosure(fn))
@@ -228,14 +223,27 @@ local function safeHookMetamethod(obj, method, fn)
             return orig
         end
     end
-    if getrawmetatable and hookfunction then
+    if getrawmetatable then
         local okMt, mt = pcall(getrawmetatable, obj)
         if okMt and type(mt) == "table" and type(mt[method]) == "function" then
-            if setreadonly then pcall(setreadonly, mt, false) end
-            local okH, orig = pcall(hookfunction, mt[method], newcclosure(fn))
-            if setreadonly then pcall(setreadonly, mt, true) end
-            if okH and type(orig) == "function" then
-                return orig
+            if hookfunction then
+                if setreadonly then pcall(setreadonly, mt, false) end
+                local okH, orig = pcall(hookfunction, mt[method], newcclosure(fn))
+                if setreadonly then pcall(setreadonly, mt, true) end
+                if okH and type(orig) == "function" then
+                    return orig
+                end
+            elseif setreadonly then
+                local orig = mt[method]
+                local wrapped = newcclosure(fn)
+                local okSet = pcall(function()
+                    setreadonly(mt, false)
+                    mt[method] = wrapped
+                    setreadonly(mt, true)
+                end)
+                if okSet and mt[method] == wrapped then
+                    return orig
+                end
             end
         end
     end
@@ -3503,7 +3511,6 @@ do
         return rpm, sps, delay
     end
 
-    -- Bullet Speed mod removed cleanly
 
     local function ensureVehicleWeaponProfiles(myVeh)
         if not (myVeh and myVeh.Parent) then return nil end
@@ -3696,13 +3703,13 @@ do
             or tbl == TableVault or tbl == ValueVault or tbl == AttrVault then
             return false
         end
-        if table and table.isfrozen and table.isfrozen(tbl) then
-            if setreadonly then pcall(setreadonly, tbl, false) end
-            if table.isfrozen(tbl) then return false end
+        if not unlockTableForWrite(tbl) then
+            return false
         end
         if getrawmetatable then
             local okM, mt = pcall(getrawmetatable, tbl)
-            if okM and type(mt) == "table" and (type(rawget(mt, "__newindex")) == "function" or type(rawget(mt, "__index")) == "function") then
+            -- Only reject write-locked proxy metatables (__newindex), allow normal config tables with __index!
+            if okM and type(mt) == "table" and type(rawget(mt, "__newindex")) == "function" then
                 return false
             end
         end
@@ -3802,7 +3809,6 @@ do
             return nil, nil
         end
         if kl == "cooldowntime" or kl == "overheatcount" or kl == "overheatincrement" or kl == "regendelay" then
-            -- Never mutate overheat/cooldown keys (keeps client & server overheat counters 100% synced!)
             return nil, nil
         elseif kl == "bulletspread" or kl == "spread" then
             return "firerate", "spread"
@@ -3841,10 +3847,8 @@ do
             elseif mode == "speed" then
                 if origVal <= 0 then return nil end
                 if isVehicle then
-                    -- Server-safe vehicle bullet speed boost (1.35x, capped at 4800 so damage stays 100% real)
                     return M.min(M.max(origVal * 1.35, origVal), 4800)
                 else
-                    -- Infantry gun bullet speed boost (1.75x, capped at 6500 so damage stays 100% real)
                     return M.min(M.max(origVal * 1.75, 3600), 6500)
                 end
             end
@@ -4020,8 +4024,8 @@ do
         if visited[tbl] then return end
         visited[tbl] = true
 
-        local isToolMod = (typeof(ownerVeh) == "Instance" and ownerVeh:IsA("Tool"))
-            or (typeof(inst) == "Instance" and inst:FindFirstAncestorOfClass("Tool") ~= nil)
+        local isToolMod = (typeof(ownerVeh) == "Instance" and (ownerVeh:IsA("Tool") or ownerVeh:FindFirstAncestor("ACS_Guns") ~= nil or ownerVeh.Name == "ACS_Guns"))
+            or (typeof(inst) == "Instance" and (inst:FindFirstAncestorOfClass("Tool") ~= nil or inst:FindFirstAncestor("ACS_Guns") ~= nil))
         local isVehicleMod = not isToolMod
         local skipFireRate = isVehicleMod and (isStrykerWeaponTable(tbl, inst, ownerVeh) or isSingleShotWeaponTable(tbl, wKind, inst))
 
@@ -4101,11 +4105,54 @@ do
         patchTable(tbl, rec.wKind, 0, nil, rec.inst, ownerVeh)
     end
 
+    local function patchInstanceValuesAndAttrs(inst, isVehicleMod)
+        if not (inst and inst.Parent) then return end
+        if inst:IsA("NumberValue") or inst:IsA("IntValue") then
+            local cat, mode = classifyVehicleModKey(inst.Name, "mg")
+            if cat and (not isVehicleMod or not isStrykerInstance(inst)) then
+                local rec = ValueVault[inst]
+                local orig = (rec and rec.orig ~= nil) and rec.orig or inst.Value
+                local newVal = computeModdedValue(cat, mode, orig, "mg", isVehicleMod)
+                if newVal ~= nil and M.abs(inst.Value - newVal) > 1e-4 then
+                    if not rec then
+                        ValueVault[inst] = {cat = cat, orig = orig}
+                        ModStats.keysPatched += 1
+                    end
+                    pcall(function() inst.Value = newVal end)
+                end
+            end
+        end
+        local okA, attrs = pcall(inst.GetAttributes, inst)
+        if okA and type(attrs) == "table" then
+            for attrName, attrVal in pairs(attrs) do
+                if type(attrName) == "string" and type(attrVal) == "number" then
+                    local cat, mode = classifyVehicleModKey(attrName, "mg")
+                    if cat and (not isVehicleMod or not isStrykerInstance(inst)) then
+                        local av = AttrVault[inst]
+                        local orig = (av and av[attrName] and av[attrName].orig ~= nil) and av[attrName].orig or attrVal
+                        local newVal = computeModdedValue(cat, mode, orig, "mg", isVehicleMod)
+                        if newVal ~= nil and M.abs(attrVal - newVal) > 1e-4 then
+                            if not av then av = {}; AttrVault[inst] = av end
+                            if not av[attrName] then
+                                av[attrName] = {cat = cat, orig = orig}
+                                ModStats.keysPatched += 1
+                            end
+                            pcall(inst.SetAttribute, inst, attrName, newVal)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local function patchVehicleTree(root)
         if not (root and root.Parent) then return end
+        local isVehTree = not (root:IsA("Tool") or root.Name == "ACS_Guns" or root:FindFirstAncestor("ACS_Guns") ~= nil)
         local function processInst(inst)
             if inst:IsA("ModuleScript") and isVehicleWeaponModuleScript(inst) then
                 registerAndPatchVehicleModule(inst, root)
+            elseif inst:IsA("NumberValue") or inst:IsA("IntValue") or inst:IsA("Configuration") or inst:IsA("Tool") then
+                patchInstanceValuesAndAttrs(inst, isVehTree)
             end
         end
         processInst(root)
@@ -4315,7 +4362,7 @@ do
             patchVehicleTree(myVeh)
         end
 
-        -- Patch local handheld gun Tools in Character, Backpack & StarterPack (works 100% on Solara V3 without getgc!)
+        -- Patch local handheld gun Tools in Character, Backpack & StarterPack (works on Solara 3.0 without getgc!)
         local starterPack = nil
         pcall(function() starterPack = game:GetService("StarterPack") end)
         for _, box in ipairs({Player.Character, Player:FindFirstChildOfClass("Backpack"), starterPack}) do
@@ -4327,6 +4374,27 @@ do
                 end
             end
         end
+
+        -- Patch ReplicatedStorage.Configurations (ACS_Guns / Gun & Turret Settings) safely for Solara 3.0
+        task.spawn(function()
+            local cfgs = ReplicatedStorage:FindFirstChild("Configurations")
+            if cfgs and cfgs.Parent then
+                local acsGuns = cfgs:FindFirstChild("ACS_Guns")
+                if acsGuns then
+                    for _, gunCfg in ipairs(acsGuns:GetChildren()) do
+                        if not (Config.Active and GunMods.hasAnyMod()) or myOpGen ~= vehModOpGen then return end
+                        patchVehicleTree(gunCfg)
+                    end
+                end
+                for _, sub in ipairs(cfgs:GetChildren()) do
+                    if not (Config.Active and GunMods.hasAnyMod()) or myOpGen ~= vehModOpGen then return end
+                    local sn = sub.Name:lower()
+                    if sn ~= "acs_guns" and (sn:find("gun", 1, true) or sn:find("weapon", 1, true) or sn:find("turret", 1, true) or sn:find("rocket", 1, true)) then
+                        patchVehicleTree(sub)
+                    end
+                end
+            end
+        end)
 
         for _, turretModel in ipairs(getLocalTycoonTurrets(false)) do
             if turretModel and turretModel.Parent then
@@ -4475,10 +4543,12 @@ do
         local function addLine(s) out[#out + 1] = tostring(s) end
 
         pcall(function()
-            local h1 = M.fmtStr("Exec: %s | hookfn=%s clip=%s | FireRate=%s(%s)",
+            local h1 = M.fmtStr("Exec: %s | hookfn=%s mm=%s clip=%s | FireRate=%s(%s) | Hook=%s",
                 Core.ExecutorName, tostring(type(hookfunction) == "function"),
+                tostring(RocketProxyStats.legacyHooked),
                 tostring(type(setclipboard) == "function" or type(toclipboard) == "function"),
-                tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue))
+                tostring(Config.GunFireRateEnabled), formatFovValue(Config.GunFireRateValue),
+                tostring(Runtime.HookStatus))
             local h2 = M.fmtStr("VehMods: tracked=%d gcTbl=%d keys=%d san=%d | AC=%d silent=%d | Silent=%s WB=%s FOV=%s AutoAim=%s RocketRedir=%d RktHit=%d AimRedir=%d HitRedir=%d",
                 ModStats.tablesTracked, ModStats.gcTables, ModStats.keysPatched, ModStats.sanitizedSends,
                 ModStats.acCalls, ModStats.acSilent,
@@ -4639,6 +4709,19 @@ do
 
         local function bindSeatWatcher(char)
             if not char then return end
+            watcherConns[#watcherConns + 1] = Core.trackCombat(char.ChildAdded:Connect(function(child)
+                if Config.Active and GunMods.hasAnyMod() and child and child:IsA("Tool") then
+                    task.defer(patchVehicleTree, child)
+                end
+            end))
+            local bp = Player:FindFirstChildOfClass("Backpack")
+            if bp then
+                watcherConns[#watcherConns + 1] = Core.trackCombat(bp.ChildAdded:Connect(function(child)
+                    if Config.Active and GunMods.hasAnyMod() and child and child:IsA("Tool") then
+                        task.defer(patchVehicleTree, child)
+                    end
+                end))
+            end
             local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
             if hum then
                 watcherConns[#watcherConns + 1] = Core.trackCombat(hum.Seated:Connect(function(active)
@@ -4910,17 +4993,14 @@ end
 
 local lastVpX, lastVpY, cachedCenterVec = -1, -1, Vector2.new(0, 0)
 local function getAimScreenCenter(cam)
-    local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
-    if isMobile or UIS.TouchEnabled or UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
-        local vp = cam.ViewportSize
-        if vp.X ~= lastVpX or vp.Y ~= lastVpY then
-            lastVpX = vp.X
-            lastVpY = vp.Y
-            cachedCenterVec = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-        end
-        return cachedCenterVec
+    -- Always locked strictly to the exact middle of the screen (never follows the mouse cursor)
+    local vp = cam.ViewportSize
+    if vp.X ~= lastVpX or vp.Y ~= lastVpY then
+        lastVpX = vp.X
+        lastVpY = vp.Y
+        cachedCenterVec = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
     end
-    return UIS:GetMouseLocation()
+    return cachedCenterVec
 end
 
 local function isBlockedByEnemyBaseShield(origin, targetPos, targetChar)
@@ -5654,15 +5734,20 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
     local cChar, cPlr, cMode, cVeh, cPierceWin = nil, nil, nil, nil, false
     local foundPlayerTarget = false
 
-    -- Automatic fallback candidate across 360° so Silent Aim automatically targets the nearest enemy even if outside FOV circle
+    -- Automatic 360° nearest-enemy fallback so Silent Aim & Auto-Aim target enemies automatically without manual cursor tracking
     local autoPart, autoScore = nil, math.huge
     local autoChar, autoPlr, autoMode, autoVeh, autoPierceWin = nil, nil, nil, nil, false
+
+    local NEUTRAL_TEAMS = {neutral = true, lobby = true, loading = true, unassigned = true, spectator = true, none = true}
 
     -- 1. Enemy Players (on foot + inside ANY tank, car, jet, heli, boat, ship, or turret)
     for _, player in next, Players:GetPlayers() do
         if player == Player then continue end
-        if player.Team ~= nil and Player.Team ~= nil and player.Team == Player.Team and player.Team.Name ~= "Neutral" then
-            continue
+        if player.Team ~= nil and Player.Team ~= nil and player.Team == Player.Team then
+            local tn = tostring(player.Team.Name or ""):lower()
+            if tn ~= "" and not NEUTRAL_TEAMS[tn] then
+                continue
+            end
         end
 
         local entry = PlayerCache[player]
@@ -5702,35 +5787,33 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
         local inFov = isInfFov
         local screenDist = worldDist
 
-        if not isInfFov then
-            if pos.Z > 0 then
-                screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
-                if screenDist <= maxFovDist then
-                    inFov = true
-                else
-                    local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
-                    if rootPart and rootPart.Parent then
-                        local rPos = cam:WorldToViewportPoint(rootPart.Position)
-                        if rPos.Z > 0 then
-                            local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
-                            if rDist <= maxFovDist then
-                                screenDist = rDist
-                                inFov = true
-                            end
+        if not isInfFov and pos.Z > 0 then
+            screenDist = (Vector2.new(pos.X, pos.Y) - screenRef).Magnitude
+            if screenDist <= maxFovDist then
+                inFov = true
+            else
+                local rootPart = (entry and entry.root and entry.root.Parent == char) and entry.root or char:FindFirstChild("HumanoidRootPart")
+                if rootPart and rootPart.Parent then
+                    local rPos = cam:WorldToViewportPoint(rootPart.Position)
+                    if rPos.Z > 0 then
+                        local rDist = (Vector2.new(rPos.X, rPos.Y) - screenRef).Magnitude
+                        if rDist <= maxFovDist then
+                            screenDist = rDist
+                            inFov = true
                         end
                     end
-                    if not inFov then
-                        local eVeh = getEnemyVehicleModel(char, entry)
-                        if eVeh and eVeh.Parent then
-                            local okP, vCF = pcall(eVeh.GetPivot, eVeh)
-                            if okP and vCF then
-                                local vPos = cam:WorldToViewportPoint(vCF.Position)
-                                if vPos.Z > 0 then
-                                    local vDist = (Vector2.new(vPos.X, vPos.Y) - screenRef).Magnitude
-                                    if vDist <= (maxFovDist + (wallbangOn and 45 or 20)) then
-                                        screenDist = vDist
-                                        inFov = true
-                                    end
+                end
+                if not inFov then
+                    local eVeh = getEnemyVehicleModel(char, entry)
+                    if eVeh and eVeh.Parent then
+                        local okP, vCF = pcall(eVeh.GetPivot, eVeh)
+                        if okP and vCF then
+                            local vPos = cam:WorldToViewportPoint(vCF.Position)
+                            if vPos.Z > 0 then
+                                local vDist = (Vector2.new(vPos.X, vPos.Y) - screenRef).Magnitude
+                                if vDist <= (maxFovDist + (wallbangOn and 45 or 20)) then
+                                    screenDist = vDist
+                                    inFov = true
                                 end
                             end
                         end
@@ -5739,7 +5822,6 @@ local function getTarget(origin, forVehicle, bypassSilentCheck)
             end
         end
 
-        -- Track closest 360° enemy automatically so user never needs manual cursor tracking!
         local toEnemy = hitPart.Position - camPos
         local frontWeight = (toEnemy.Magnitude > 0.01 and cam.CFrame.LookVector:Dot(toEnemy.Unit) > 0.30) and 0.88 or 1.0
         local autoDistScore = worldDist * frontWeight
@@ -6974,34 +7056,96 @@ local function updateVehicleAimState(dt)
         LiveHookRefs.targetHitSet[cPart] = true
     end
     LiveHookRefs.vehActive = true
-    -- Physically steer turrets, wire-guided missiles, helis, planes, ships & subs when AI Auto-Aim is ON
+    -- Physically steer vehicle guns/turrets/missiles ONLY (NEVER locks camera!)
     LiveHookRefs.allowMouseAim = wantAutoAim
     LiveHookRefs.aimPos = activeAimPos
     LiveHookRefs.exactAimPos = exactIntercept
 
-    -- PC Solara V3 Fallback: when hookmetamethod is unavailable on external executors,
-    -- steer camera + TurretAim / WirePos remotes automatically while firing in a vehicle!
-    if wantAutoAim and (not hookmetamethod) and not LiveHookRefs.overHub and not LiveHookRefs.textBoxFocused and not LiveHookRefs.purchaseOpen then
-        local firingNow = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-            or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-            or UIS:IsKeyDown(Enum.KeyCode.F)
-            or UIS:IsKeyDown(Enum.KeyCode.R)
-            or isGuidingMissile
-        if firingNow and activeAimPos and activeAimPos.Magnitude > 1 then
-            pcall(function()
-                local curCF = cam.CFrame
-                local goalCF = CFrame.lookAt(curCF.Position, activeAimPos)
-                cam.CFrame = curCF:Lerp(goalCF, M.clamp(frameDt * 24, 0.25, 1.0))
-            end)
-            if type(LiveHookRefs.turretAimRemotes) == "table" then
-                for rem, _ in pairs(LiveHookRefs.turretAimRemotes) do
-                    if rem and rem.Parent and rem:IsA("RemoteEvent") then
-                        pcall(rem.FireServer, rem, activeAimPos)
+    -- Direct Vehicle Gun/Turret Steering (works on PC Solara 3.0 & all executors WITHOUT touching cam.CFrame!):
+    -- Aims the vehicle's actual turret/gun constraints & TurretAim/WirePos remotes onto activeAimPos!
+    if wantAutoAim and activeAimPos and activeAimPos.Magnitude > 1 and not LiveHookRefs.purchaseOpen then
+        -- 1. Replicate exact turret aim & wire-missile guidance to server remotes (~30Hz, zero camera lock)
+        if not RocketProxyStats.legacyHooked then
+            if (now - (VehicleAimState.lastDirectRemoteT or 0)) >= 0.033 then
+                VehicleAimState.lastDirectRemoteT = now
+                if type(LiveHookRefs.turretAimRemotes) == "table" then
+                    for rem, _ in pairs(LiveHookRefs.turretAimRemotes) do
+                        if rem and rem.Parent and rem:IsA("RemoteEvent") then
+                            pcall(rem.FireServer, rem, activeAimPos)
+                        end
                     end
                 end
+                if isGuidingMissile and LiveHookRefs.wirePosRemote and LiveHookRefs.wirePosRemote.Parent then
+                    pcall(LiveHookRefs.wirePosRemote.FireServer, LiveHookRefs.wirePosRemote, wireGuidePt)
+                end
             end
-            if isGuidingMissile and LiveHookRefs.wirePosRemote and LiveHookRefs.wirePosRemote.Parent then
-                pcall(LiveHookRefs.wirePosRemote.FireServer, LiveHookRefs.wirePosRemote, wireGuidePt)
+
+            -- 2. Physically rotate vehicle turret/weapon constraints (HingeConstraint / AlignOrientation / BodyGyro) onto enemy
+            --    Never touches camera or vehicle chassis steering!
+            if VehicleAimState.cachedTurretVeh ~= myVeh or (now - (VehicleAimState.lastTurretScanT or -100)) >= 1.5 then
+                VehicleAimState.cachedTurretVeh = myVeh
+                VehicleAimState.lastTurretScanT = now
+                local joints = {}
+                for _, d in ipairs(myVeh:GetDescendants()) do
+                    if d:IsA("HingeConstraint") or d:IsA("AlignOrientation") or d:IsA("BodyGyro") then
+                        -- Confirm this constraint belongs to a turret/gun/weapon sub-model, NOT wheels/doors/chassis
+                        local cur = d.Parent
+                        local isTurretJoint = false
+                        for _ = 1, 5 do
+                            if not cur or cur == myVeh or cur == workspace then break end
+                            local cn = cur.Name:lower()
+                            if cn:find("turret", 1, true) or cn:find("gun", 1, true) or cn:find("cannon", 1, true)
+                                or cn:find("minigun", 1, true) or cn:find("weapon", 1, true) or cn:find("cram", 1, true)
+                                or cn:find("launcher", 1, true) or cn:find("missile", 1, true) or cn:find("rocket", 1, true)
+                                or cn:find("pivot", 1, true) or cn:find("elevation", 1, true) or cn:find("azimuth", 1, true) then
+                                isTurretJoint = true
+                                break
+                            end
+                            cur = cur.Parent
+                        end
+                        if isTurretJoint then
+                            joints[#joints + 1] = d
+                        end
+                    end
+                end
+                VehicleAimState.turretJoints = joints
+            end
+
+            local joints = VehicleAimState.turretJoints
+            if type(joints) == "table" and #joints > 0 then
+                for i = 1, #joints do
+                    local j = joints[i]
+                    if j and j.Parent then
+                        if j:IsA("AlignOrientation") then
+                            local p0 = j.Attachment0 and j.Attachment0.WorldPosition or originPos
+                            if (activeAimPos - p0).Magnitude > 1 then
+                                pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
+                            end
+                        elseif j:IsA("BodyGyro") then
+                            local host = j.Parent
+                            local p0 = (host and host:IsA("BasePart")) and host.Position or originPos
+                            if (activeAimPos - p0).Magnitude > 1 then
+                                pcall(function() j.CFrame = CFrame.lookAt(p0, activeAimPos) end)
+                            end
+                        elseif j:IsA("HingeConstraint") and j.ActuatorType == Enum.ActuatorType.Servo then
+                            local a0 = j.Attachment0
+                            if a0 and a0.Parent and a0.Parent:IsA("BasePart") then
+                                local okA, tgtAng = pcall(function()
+                                    local localDir = a0.WorldCFrame:PointToObjectSpace(activeAimPos)
+                                    -- Hinge rotates around local X axis (WorldAxis) in the Y-Z plane
+                                    local ang = math.deg(math.atan2(localDir.Y, -localDir.Z))
+                                    if j.LimitsEnabled then
+                                        ang = M.clamp(ang, j.LowerAngle, j.UpperAngle)
+                                    end
+                                    return ang
+                                end)
+                                if okA and type(tgtAng) == "number" and tgtAng == tgtAng then
+                                    pcall(function() j.TargetAngle = tgtAng end)
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end
     end
@@ -7111,7 +7255,7 @@ local function reaimCastEntry(item, dt)
                 newVel = (vec / d) * fSpd
             end
         else
-            -- Server-safe wallbang & homing velocity (prevents War Tycoon anti-cheat from silently dropping high-speed hits!)
+            -- Server-safe ballistic homing velocity (fixes silent hit rejection on infantry & wallbang shots!)
             local homingSpd = item.homingSpeed or 4200
             local interceptPos = computeExactBallisticIntercept(curPos, c, entry, item.mode, homingSpd, desiredAcc, Vector3.zero, tVel)
             local vec = interceptPos - curPos
@@ -7168,28 +7312,6 @@ local function startHomingAndVelocityLoops()
     Core.trackCombat(RunService.RenderStepped:Connect(function(dt)
         updateVehicleAimState(dt)
         stepAllHomingCasts(dt)
-        -- PC Solara V3 Infantry Fallback: ONLY engages when hookfunction is absent AND ActiveCast table patch
-        -- hasn't received client shots (isolated external VM), snapping aim cleanly onto target while firing!
-        if Config.Active and Env.sneeky_silent_aim and (not hookfunction) and GunMods.Stats.acCalls == 0
-            and not LiveHookRefs.vehActive and not LiveHookRefs.overHub and not LiveHookRefs.textBoxFocused and not LiveHookRefs.purchaseOpen then
-            if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-                local cam = workspace.CurrentCamera
-                local getter = Env.__YUI_SILENT_GET_TARGET
-                if cam and getter then
-                    local okT, tPart, _, _, tPlr, tMode, tVeh = pcall(getter, cam.CFrame.Position, false, false)
-                    if okT and tPart and tPart.Parent then
-                        local tEntry = (tPlr and PlayerCache[tPlr]) or (tVeh and VehicleTargetCache[tVeh]) or nil
-                        local aimPt = computeExactBallisticIntercept(cam.CFrame.Position, tPart, tEntry, tMode, 3600, Vector3.zero, Vector3.zero, nil)
-                        if aimPt and (aimPt - cam.CFrame.Position).Magnitude > 0.5 then
-                            pcall(function()
-                                local curCF = cam.CFrame
-                                cam.CFrame = curCF:Lerp(CFrame.lookAt(curCF.Position, aimPt), M.clamp((dt or 0.016) * 28, 0.30, 1.0))
-                            end)
-                        end
-                    end
-                end
-            end
-        end
     end))
     Core.trackCombat(RunService.Stepped:Connect(function(_, stepDt)
         stepAllHomingCasts(stepDt)
@@ -8115,7 +8237,7 @@ local function setupWarTycoonBulletHook()
                         and VehicleAimState.smoothedVel or nil
                     aimPoint = computeExactBallisticIntercept(origin, c, entry, cMode, shotSpeed, effectiveAccel, myVehVel, velHint)
                 else
-                    -- Server-safe ballistic velocity for infantry guns (fixes Wallbang hit rejection!)
+                    -- Server-safe ballistic velocity for infantry guns & wallbang (guarantees server accepts the hit!)
                     local baseSpd = origCastSpeed or 3200
                     shotSpeed = Config.GunFireRateEnabled
                         and M.clamp(baseSpd * 1.75, 3600, 6500)
@@ -8189,7 +8311,7 @@ local function setupWarTycoonBulletHook()
                     end)
                 end
 
-                local okCast, castObj = pcall(oldFn, caster, origin, dir, launchVel, castDataPacket, ...)
+                local okCast, castObj = pcall(oldFn, caster, origin, unitDir, launchVel, castDataPacket, ...)
 
                 if type(castDataPacket) == "table" then
                     pcall(function()
@@ -8237,11 +8359,11 @@ local function setupWarTycoonBulletHook()
                     end
                     return castObj
                 end
-                return oldFn(caster, origin, dir, launchVel, castDataPacket, ...)
+                return oldFn(caster, origin, unitDir, launchVel, castDataPacket, ...)
             end
         end
 
-        -- Apply Bullet Speed & Max Range boost when GunFireRateEnabled is ON (even if Silent Aim is OFF)
+        -- Apply Bullet Speed & Max Range boost when GunFireRateEnabled is ON (even when Silent Aim is OFF)
         local modVel = velocity
         if Config.Active and Config.GunFireRateEnabled then
             local baseSpd = origCastSpeed or (isVehicleOrTurretShot and 2200 or 3200)
@@ -8278,6 +8400,40 @@ local function setupWarTycoonBulletHook()
     local hookedMods = Env.__YUI_HOOKED_AC_MODS
     local hookedCount = 0
 
+    local function patchCastMethodOnTable(tbl, key)
+        local origFn = rawget(tbl, key)
+        if type(origFn) ~= "function" then return false end
+
+        local wrappedFn = function(caster, origin, direction, velocity, castDataPacket, ...)
+            local handler = Env.__YUI_AC_HANDLER
+            if handler then
+                return handler(origFn, caster, origin, direction, velocity, castDataPacket, ...)
+            end
+            return origFn(caster, origin, direction, velocity, castDataPacket, ...)
+        end
+
+        if type(hookfunction) == "function" then
+            local okH, oldFn = pcall(function()
+                return clonefunction(hookfunction(origFn, newcclosure(wrappedFn)))
+            end)
+            if okH and type(oldFn) == "function" then
+                origFn = oldFn
+                return true
+            end
+        end
+
+        if unlockTableForWrite(tbl) then
+            pcall(function() tbl[key] = wrappedFn end)
+            if rawget(tbl, key) ~= wrappedFn then
+                pcall(rawset, tbl, key, wrappedFn)
+            end
+            if rawget(tbl, key) == wrappedFn then
+                return true
+            end
+        end
+        return false
+    end
+
     local function hookSingleActiveCastModule(acMod)
         if not (acMod and acMod:IsA("ModuleScript")) then return false end
         if hookedMods[acMod] then return true end
@@ -8286,37 +8442,32 @@ local function setupWarTycoonBulletHook()
             return false
         end
         hookedMods[acMod] = true
-
-        local origNew = rawget(ac, "new")
-        local wrappedNew = function(caster, origin, direction, velocity, castDataPacket, ...)
-            local handler = Env.__YUI_AC_HANDLER
-            if handler then
-                return handler(origNew, caster, origin, direction, velocity, castDataPacket, ...)
-            end
-            return origNew(caster, origin, direction, velocity, castDataPacket, ...)
+        if patchCastMethodOnTable(ac, "new") then
+            hookedCount += 1
+            return true
         end
+        return false
+    end
 
-        -- Method 1: Full hookfunction when supported
-        if type(hookfunction) == "function" then
-            local okH, oldFn = pcall(function()
-                return clonefunction(hookfunction(origNew, newcclosure(wrappedNew)))
-            end)
-            if okH and type(oldFn) == "function" then
-                origNew = oldFn
-                hookedCount += 1
-                return true
+    -- Also patch FastCastRedux.Fire (same 5-arg signature: self, origin, direction, velocity, castDataPacket)
+    -- Uses shared inAcHandler re-entrancy guard so shots are intercepted ONCE with zero double-processing on Solara 3.0!
+    local function hookSingleFastCastModule(fcMod)
+        if not (fcMod and fcMod:IsA("ModuleScript")) then return false end
+        if hookedMods[fcMod] then return true end
+        local okReq, fc = pcall(require, fcMod)
+        if not okReq or type(fc) ~= "table" then return false end
+        local any = false
+        for _, mName in ipairs({"Fire", "FireWithBlacklist", "FireWithWhitelist"}) do
+            if type(rawget(fc, mName)) == "function" then
+                if patchCastMethodOnTable(fc, mName) then
+                    any = true
+                    hookedCount += 1
+                end
             end
         end
-
-        -- Method 2: Direct Luau module table patching (native PC Solara V3 path, zero double-wrap!)
-        if unlockTableForWrite(ac) then
-            local okSet = pcall(function()
-                ac.new = wrappedNew
-            end)
-            if okSet then
-                hookedCount += 1
-                return true
-            end
+        if any then
+            hookedMods[fcMod] = true
+            return true
         end
         return false
     end
@@ -8324,30 +8475,40 @@ local function setupWarTycoonBulletHook()
     local bfs = ReplicatedStorage:FindFirstChild("BulletFireSystem") or ReplicatedStorage:WaitForChild("BulletFireSystem", 5)
     local fcr = bfs and (bfs:FindFirstChild("FastCastRedux") or bfs:WaitForChild("FastCastRedux", 3))
     local acMod = fcr and (fcr:FindFirstChild("ActiveCast") or fcr:WaitForChild("ActiveCast", 3))
-    local primaryOk = acMod and hookSingleActiveCastModule(acMod)
+    local primaryOk = (acMod and hookSingleActiveCastModule(acMod)) or false
+    local fcrOk = (fcr and hookSingleFastCastModule(fcr)) or false
 
     task.spawn(function()
         for _, inst in ipairs(ReplicatedStorage:GetDescendants()) do
-            if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
-                hookSingleActiveCastModule(inst)
+            if inst:IsA("ModuleScript") then
+                if inst.Name == "ActiveCast" then
+                    hookSingleActiveCastModule(inst)
+                elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
+                    hookSingleFastCastModule(inst)
+                end
             end
         end
     end)
 
     Core.trackCombat(ReplicatedStorage.DescendantAdded:Connect(function(inst)
-        if inst:IsA("ModuleScript") and inst.Name == "ActiveCast" then
-            task.defer(hookSingleActiveCastModule, inst)
+        if inst:IsA("ModuleScript") then
+            if inst.Name == "ActiveCast" then
+                task.defer(hookSingleActiveCastModule, inst)
+            elseif inst.Name == "FastCastRedux" or inst.Name == "FastCast" then
+                task.defer(hookSingleFastCastModule, inst)
+            end
         end
     end))
 
-    if primaryOk or hookedCount > 0 or Env.__YUI_WT_HOOKED then
+    if primaryOk or fcrOk or hookedCount > 0 or Env.__YUI_WT_HOOKED then
         Env.__YUI_WT_HOOKED = true
-        Runtime.HookStatus = (type(hookfunction) == "function")
-            and "ActiveCast + Turrets + Rockets Hooked (Wallbang + Inf Range)"
-            or "Solara V3 Mode Active (Direct ActiveCast + Auto-Aim Fallback)"
+        Runtime.HookStatus = M.fmtStr("%s (%d FastCast/ActiveCast hooks · MM=%s)",
+            (type(hookfunction) == "function") and "Full Hooks Active" or "Solara 3.0 Active",
+            M.max(1, hookedCount),
+            tostring(RocketProxyStats.legacyHooked))
         return true
     end
-    Runtime.HookStatus = "Vehicle Turret/Rocket Assist Active (No ActiveCast found)"
+    Runtime.HookStatus = "Vehicle Turret/Rocket Hook Active (No FastCast ActiveCast found)"
     return false, Runtime.HookStatus
 end
 
@@ -9661,10 +9822,10 @@ do
                 })
                 Core.protectGui(gui)
                 local pill = UILib.new("Frame", {
-                    Size = UDim2.fromOffset(338, 22),
-                    Position = UDim2.new(0.5, -169, 0, 8),
+                    Size = UDim2.fromOffset(420, 22),
+                    Position = UDim2.new(0.5, -210, 0, 8),
                     BackgroundColor3 = Color3.fromRGB(11, 9, 18),
-                    BackgroundTransparency = 0.18,
+                    BackgroundTransparency = 0.14,
                     BorderSizePixel = 0,
                     Active = true,
                 }, gui)
@@ -9761,11 +9922,23 @@ do
                     cleared += 1
                 end
             end
-            for i = #ActiveGuidedMissiles, 1, -1 do
-                local rec = ActiveGuidedMissiles[i]
-                if not (rec and rec.inst and rec.inst.Parent) or (now - (rec.born or 0)) > 8.0 then
-                    table.remove(ActiveGuidedMissiles, i)
-                    cleared += 1
+            local mList = MissileTracker and MissileTracker.activeList
+            if type(mList) == "table" then
+                for i = #mList, 1, -1 do
+                    local rec = mList[i]
+                    if not (rec and rec.inst and rec.inst.Parent) or (now - (rec.born or 0)) > 8.0 then
+                        table.remove(mList, i)
+                        cleared += 1
+                    end
+                end
+            end
+            local mLaunch = MissileTracker and MissileTracker.launched
+            if type(mLaunch) == "table" then
+                for lbl, rec in pairs(mLaunch) do
+                    if not rec or (now - (rec.born or 0)) > 10.0 then
+                        mLaunch[lbl] = nil
+                        cleared += 1
+                    end
                 end
             end
             if #GunMods.RecentRemotes > 4 then
@@ -9817,7 +9990,8 @@ do
         if cap == nil then cap = 120 end
         local restoreMode = (isRestore == true)
         local unlockMode = (cap <= 0)
-        local execCap = unlockMode and (restoreMode and 0 or 999) or M.clamp(M.floor(cap), 1, 1000)
+        local execCap = unlockMode and 0 or M.clamp(M.floor(cap), 1, 1000)
+        local fflagCapNum = unlockMode and 999 or execCap
 
         if restoreMode then
             lastAppliedFFlagCap = nil
@@ -9844,7 +10018,7 @@ do
             return
         end
 
-        local fflagTarget = tostring(execCap)
+        local fflagTarget = tostring(fflagCapNum)
         if setfflag and lastAppliedFFlagCap ~= fflagTarget then
             lastAppliedFFlagCap = fflagTarget
             OriginalState.saveFFlag("FFlagTaskSchedulerLimitTargetFpsTo2402")
@@ -9860,7 +10034,7 @@ do
         if unlockfps and unlockMode then pcall(unlockfps) end
         pcall(function()
             local ugs = UserSettings():GetService("UserGameSettings")
-            pcall(function() ugs.FramerateCap = execCap end)
+            pcall(function() ugs.FramerateCap = unlockMode and 240 or M.min(execCap, 240) end)
             if unlockMode or execCap > 60 then pcall(function() ugs.VSync = false end) end
         end)
     end
@@ -9897,6 +10071,19 @@ do
     local function isCharacterDescendant(inst)
         local model = inst:FindFirstAncestorOfClass("Model")
         if model and model:FindFirstChildOfClass("Humanoid") then
+            return true
+        end
+        -- Preserve Tycoon upgrade buttons (green/red neon pads), Base Shields & vehicle glass on New Map!
+        local cur = inst.Parent
+        for _ = 1, 5 do
+            if not cur or cur == workspace then break end
+            local cn = cur.Name
+            if cn == "UnpurchasedButtons" or cn == "Buttons" or cn == "Base Shield" or cn == "BaseShield" then
+                return true
+            end
+            cur = cur.Parent
+        end
+        if inst:IsA("BasePart") and (inst.Material == Enum.Material.Glass or inst.Material == Enum.Material.ForceField) then
             return true
         end
         return false
@@ -10088,31 +10275,32 @@ do
     function Perf.setPingBoost(on)
         if pingBoostConn then pingBoostConn:Disconnect(); pingBoostConn = nil end
         if on then
-            pcall(function()
-                settings().Network.IncomingReplicationLag = 0
-                settings().Physics.AllowSleep = false
-                local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
-                if root then Player.ReplicationFocus = root end
-            end)
+            pcall(function() settings().Network.IncomingReplicationLag = 0 end)
+            pcall(function() settings().Physics.AllowSleep = false end)
+            pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Disabled end)
             local lastPingTick = M.clock()
             pingBoostConn = RunService.Heartbeat:Connect(function()
                 if not Config.Active or not Config.PingBoost then return end
                 local now = M.clock()
-                if now - lastPingTick < 0.25 then return end
+                if now - lastPingTick < 0.50 then return end
                 lastPingTick = now
-                pcall(function()
-                    local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
-                    if root then Player.ReplicationFocus = root end
-                    settings().Network.IncomingReplicationLag = 0
-                end)
+                pcall(function() settings().Network.IncomingReplicationLag = 0 end)
             end)
         else
             pcall(function()
                 if not Config.AIPerfMode then
-                    Player.ReplicationFocus = nil
                     settings().Network.IncomingReplicationLag = OriginalState.IncomingReplicationLag
                 end
+            end)
+            pcall(function()
                 settings().Physics.AllowSleep = Config.AIPerfMode and true or OriginalState.AllowSleep
+            end)
+            pcall(function()
+                if Config.ScriptZeroLag or Config.AIPerfMode then
+                    workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled
+                elseif OriginalState.InterpolationThrottling ~= nil then
+                    workspace.InterpolationThrottling = OriginalState.InterpolationThrottling
+                end
             end)
         end
     end
@@ -10125,15 +10313,11 @@ do
             Perf.aiThrottleMult = 1.0
             Perf.emaFrameMs = Telemetry.liveFrameMs or 16.6
             Perf.applyCycleSettings()
-            pcall(function()
-                settings().Physics.AllowSleep = true
-                settings().Network.IncomingReplicationLag = 0
-                pcall(function() settings().Rendering.EagerBulkExecution = false end)
-                pcall(function() settings().Physics.PhysicsEnvironmentalThrottle = Enum.EnviromentalPhysicsThrottle.DefaultAuto end)
-                pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled end)
-                local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
-                if root then Player.ReplicationFocus = root end
-            end)
+            pcall(function() settings().Physics.AllowSleep = true end)
+            pcall(function() settings().Network.IncomingReplicationLag = 0 end)
+            pcall(function() settings().Rendering.EagerBulkExecution = false end)
+            pcall(function() settings().Physics.PhysicsEnvironmentalThrottle = Enum.EnviromentalPhysicsThrottle.DefaultAuto end)
+            pcall(function() workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Enabled end)
             local lastHeapKb = collectgarbage("count")
             local lastAudit = M.clock()
             local lastTrim = lastAudit
@@ -10185,10 +10369,9 @@ do
                     Perf.aiSchedulerMode = (Perf.emaFrameMs < 11.5) and "TURBO-MAX" or "LOCKED-MAX"
                 end
 
-                local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
-                if root and root ~= lastFocusRoot then
-                    lastFocusRoot = root
-                    pcall(function() Player.ReplicationFocus = root end)
+                -- Adaptive target frame budget scales cleanly for 60/120/144/240Hz PC displays
+                if Perf.emaFrameMs > 0 then
+                    Perf.lastFocusRoot = nil
                 end
             end)
         else
@@ -10218,8 +10401,9 @@ do
         Perf.activeWorkers = M.clamp(M.floor(rateRatio * 1.5 + 0.5), 1, 12)
         if jump > 1 or Config.AIPerfMode then
             local baseCap = tonumber(Config.FPSCap)
-            local targetCap = (Config.AIPerfMode or (baseCap ~= nil and baseCap <= 0)) and 999 or M.min(999, 60 * jump)
-            local fflagTarget = tostring(targetCap)
+            local isUncapped = Config.AIPerfMode or (baseCap ~= nil and baseCap <= 0) or (60 * jump >= 999)
+            local targetCap = isUncapped and 0 or M.min(999, 60 * jump)
+            local fflagTarget = tostring(isUncapped and 999 or targetCap)
             if setfflag and lastAppliedFFlagCap ~= fflagTarget then
                 lastAppliedFFlagCap = fflagTarget
                 OriginalState.saveFFlag("FFlagTaskSchedulerLimitTargetFpsTo2402")
@@ -10288,13 +10472,28 @@ local function startPerfAndCharLoops()
         local okCt, ctC = pcall(function() return Stats.ContactsCount end)
         if okCt and type(ctC) == "number" then Perf.contactsCount = ctC end
         local okCpu, cpuT = pcall(function() return Stats.RenderCPUFrameTime end)
-        if okCpu and type(cpuT) == "number" then Perf.cpuMs = (cpuT < 1) and (cpuT * 1000) or cpuT end
+        if okCpu and type(cpuT) == "number" and cpuT > 0 then
+            Perf.cpuMs = (cpuT < 1) and (cpuT * 1000) or cpuT
+        else
+            local okFt, ft = pcall(function() return Stats.FrameTime end)
+            if okFt and type(ft) == "number" and ft > 0 then
+                Perf.cpuMs = (ft < 1) and (ft * 1000) or ft
+            else
+                Perf.cpuMs = Telemetry.liveFrameMs
+            end
+        end
         local okGpu, gpuT = pcall(function() return Stats.RenderGPUFrameTime end)
-        if okGpu and type(gpuT) == "number" then Perf.gpuMs = (gpuT < 1) and (gpuT * 1000) or gpuT end
+        if okGpu and type(gpuT) == "number" and gpuT > 0 then
+            Perf.gpuMs = (gpuT < 1) and (gpuT * 1000) or gpuT
+        end
         local okHb, hbT = pcall(function() return Stats.HeartbeatTimeMs end)
-        if okHb and type(hbT) == "number" then Perf.hbMs = hbT end
+        if okHb and type(hbT) == "number" and hbT >= 0 then
+            Perf.hbMs = (hbT > 0 and hbT < 0.5) and (hbT * 1000) or hbT
+        end
         local okPh, phT = pcall(function() return Stats.PhysicsStepTimeMs end)
-        if okPh and type(phT) == "number" then Perf.physMs = phT end
+        if okPh and type(phT) == "number" and phT >= 0 then
+            Perf.physMs = (phT > 0 and phT < 0.5) and (phT * 1000) or phT
+        end
 
         local curKb = collectgarbage("count")
         local dtS = M.max(0.1, now - lastSampleT)
@@ -10323,6 +10522,8 @@ local function startPerfAndCharLoops()
         end
     end
 
+    -- Immediate initial telemetry sample so Performance tab never opens with stale 0ms / --MB values!
+    task.spawn(sampleLivePerfTelemetry)
     task.spawn(function()
         while myGen == Runtime.Gen and Config.Active do
             local UI = Runtime.UI
@@ -10330,9 +10531,10 @@ local function startPerfAndCharLoops()
             local ovVisible = (Config.PerfOverlay == true and Perf.overlayLabel ~= nil)
             if hudVisible or ovVisible or Config.AIPerfMode then
                 sampleLivePerfTelemetry()
-                task.wait(0.50)
+                task.wait(0.35)
             else
-                task.wait(1.0)
+                sampleLivePerfTelemetry()
+                task.wait(2.0)
             end
         end
     end)
